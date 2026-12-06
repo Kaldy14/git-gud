@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2026.12.1] - 2026-12-06
+
+### Fixed
+
+- Release and "Create vX tag and push" stay available when a one-off local tag (a hotfix, a backup, `wip`) sorts above the release tags. Such a tag used to stop the next tag name from being worked out, which disabled Release and hid the menu item.
+
 ## [2026.11.11] - 2026-11-27
 
 ### Added
