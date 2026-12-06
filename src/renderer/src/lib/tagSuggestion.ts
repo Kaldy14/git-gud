@@ -22,10 +22,19 @@ export function suggestNextTagName(
   tags: readonly GitTagRef[],
   now: Date = new Date()
 ): string | undefined {
-  const recentTags = [...tags]
+  const parsedTags = [...tags]
     .sort((left, right) => right.name.localeCompare(left.name, 'en', { numeric: true, sensitivity: 'base' }))
-    .slice(0, RECENT_TAG_LIMIT);
-  const latest = recentTags[0] ? parseTagName(recentTags[0].name) : undefined;
+    .map((tag) => parseTagName(tag.name))
+    .filter((tag): tag is ParsedTagName => tag !== undefined);
+  const familySizes = new Map<string, number>();
+
+  for (const tag of parsedTags) {
+    familySizes.set(tag.signature, (familySizes.get(tag.signature) ?? 0) + 1);
+  }
+
+  // A lone tag that sorts above the series (a hotfix, a backup, "wip") must not hide it,
+  // so the latest tag is the newest one that has at least one sibling of the same shape.
+  const latest = parsedTags.find((tag) => (familySizes.get(tag.signature) ?? 0) >= MIN_PATTERN_LENGTH);
 
   if (!latest) {
     return undefined;
@@ -37,9 +46,9 @@ export function suggestNextTagName(
     return monthlyReleaseSuggestion;
   }
 
-  const matchingTags = recentTags
-    .map((tag) => parseTagName(tag.name))
-    .filter((tag): tag is ParsedTagName => tag?.signature === latest.signature);
+  const matchingTags = parsedTags
+    .filter((tag) => tag.signature === latest.signature)
+    .slice(0, RECENT_TAG_LIMIT);
   const candidates = latest.numbers.flatMap((_, index) => {
     const family = matchingTags.filter((tag) =>
       tag.numbers.every((value, numberIndex) => numberIndex === index || value === latest.numbers[numberIndex])

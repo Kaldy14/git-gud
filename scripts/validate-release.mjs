@@ -43,6 +43,8 @@ git(fixture, 'tag', 'v1.0.1');
 git(root, 'clone', '--bare', fixture, remote);
 git(fixture, 'remote', 'add', 'origin', remote);
 git(fixture, 'fetch', 'origin');
+// A local-only tag that sorts above the release series must not hide the next release name.
+git(fixture, 'tag', 'wip-local-snapshot');
 git(fixture, 'checkout', '-b', 'feature/local-work');
 await writeFile(join(fixture, 'README.md'), 'Local staged draft\n');
 git(fixture, 'add', 'README.md');
@@ -157,6 +159,19 @@ try {
   await agent('press', 'Escape');
   assert.equal(git(remote, 'tag', '--list', 'v1.0.2'), '');
   pass('Release is a standalone toolbar button with the automatic next tag in its tooltip, absent from Actions');
+
+  assert.equal(await evaluate(`(() => {
+    const chip = [...document.querySelectorAll('.graph-row button.ref-chip')]
+      .find((element) => element.textContent.trim() === 'main');
+    if (!chip) return false;
+    const box = chip.getBoundingClientRect();
+    chip.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: box.left + 8, clientY: box.top + 8 }));
+    return true;
+  })()`), true);
+  await waitFor(() => evaluate(`[...document.querySelectorAll('[role="menuitem"]')].some((item) => item.textContent.includes('Create v1.0.2 tag and push'))`));
+  await screenshot('branch-menu-suggested-tag');
+  await agent('press', 'Escape');
+  pass('A local tag that sorts above the release series keeps Release and "Create v1.0.2 tag and push" available');
 
   // Publish after opening the app. Its cached origin/main and local HEAD are stale.
   const publisher = join(root, 'publisher');

@@ -55,6 +55,23 @@ describe('tag suggestion', () => {
     ).toBe('v1.2.4');
   });
 
+  it.each([
+    ['a tag without numbers', 'wip'],
+    ['a one-off tag from another family', 'v2026.12.36-hotfix'],
+    ['a one-off backup tag', 'worktree-backup-2026-12-05']
+  ])('keeps suggesting the release series when %s sorts above it', (_reason, stray) => {
+    expect(
+      suggestNextTagName(
+        tags([stray, 'v2026.12.36', 'v2026.12.35', 'v2026.11.92']),
+        new Date(2026, 11, 6)
+      )
+    ).toBe('v2026.12.37');
+  });
+
+  it('keeps suggesting a numbered series when a lone tag sorts above it', () => {
+    expect(suggestNextTagName(tags(['zz-temp', 'v1.4.3', 'v1.4.2', 'v1.4.1']))).toBe('v1.4.4');
+  });
+
   it('uses a stable locale when choosing between non-ASCII tag families', () => {
     expect(suggestNextTagName(tags(['ä-3', 'z-2', 'ä-2', 'z-3', 'ä-1', 'z-1']))).toBe('z-4');
   });
