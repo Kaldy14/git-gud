@@ -52,12 +52,13 @@ export function PullRequestShortcutBar({ tab, tourUsable, onViewAll }: {
   // `shortcutUsed` is called where the action happens; a refused key never reaches here.
   useEffect(() => subscribeShortcutUsed((chip) => {
     if (prefersReducedMotion()) return;
-    const [modifier, key] = chip.startsWith('Mod+') ? ['Mod', chip.slice(4)] : [undefined, chip];
+    const modified = chip.startsWith('Mod+');
     for (const group of barRef.current?.querySelectorAll<HTMLElement>('.pr-shortcut-keys') ?? []) {
+      if (modified !== group.hasAttribute('data-modified')) continue;
       const caps = [...group.querySelectorAll<HTMLElement>('kbd')];
-      if (Boolean(modifier) !== group.hasAttribute('data-modified') || !caps.some((cap) => cap.dataset.key === key)) continue;
-      // With a modifier the whole combination lights; otherwise only the key that was pressed.
-      for (const cap of modifier ? caps : caps.filter((item) => item.dataset.key === key)) {
+      if (modified && caps.map((cap) => cap.dataset.key).join('+') !== chip) continue;
+      // Light the whole combination or the single key that was pressed.
+      for (const cap of modified ? caps : caps.filter((item) => item.dataset.key === chip)) {
         cap.animate(KEY_CAP_PRESS, { duration: 260, easing: EASE_OUT });
       }
     }
