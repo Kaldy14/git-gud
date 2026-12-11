@@ -3,27 +3,28 @@ import { describe, expect, it } from 'vitest';
 import { shortcutBarItems, shortcutDialogSections, shortcutKeyLabel } from './pullRequestShortcutList';
 
 const labels = (items: ReturnType<typeof shortcutBarItems>) => items.map((item) => item.label);
+const workspaceLabels = ['switch PR', 'switch tabs', 'search', 'sidebar', 'copy PR link'];
 
 describe('shortcut bar', () => {
   it('shows the workspace keys on every tab', () => {
-    expect(labels(shortcutBarItems('overview'))).toEqual(['switch PR', 'switch tabs', 'search', 'sidebar']);
-    expect(labels(shortcutBarItems('conversation'))).toEqual(['switch PR', 'switch tabs', 'search', 'sidebar']);
+    expect(labels(shortcutBarItems('overview'))).toEqual(workspaceLabels);
+    expect(labels(shortcutBarItems('conversation'))).toEqual(workspaceLabels);
   });
 
   it('adds the diff keys on Code and the step keys on Tour', () => {
-    expect(labels(shortcutBarItems('code'))).toEqual(['switch PR', 'switch tabs', 'search', 'sidebar', 'files', 'viewed', 'lines', 'comment']);
+    expect(labels(shortcutBarItems('code'))).toEqual([...workspaceLabels, 'files', 'viewed', 'lines', 'comment']);
     // Blocks walks blocks; the line cursor and C belong to the files view.
-    expect(labels(shortcutBarItems('blocks'))).toEqual(['switch PR', 'switch tabs', 'search', 'sidebar', 'blocks', 'viewed']);
-    expect(labels(shortcutBarItems('tour'))).toEqual(['switch PR', 'switch tabs', 'search', 'sidebar', 'steps', 'reviewed', 'files', 'viewed', 'lines', 'comment']);
+    expect(labels(shortcutBarItems('blocks'))).toEqual([...workspaceLabels, 'blocks', 'viewed']);
+    expect(labels(shortcutBarItems('tour'))).toEqual([...workspaceLabels, 'steps', 'reviewed', 'files', 'viewed', 'lines', 'comment']);
   });
 
   it('drops the step and diff keys on a Tour without a usable tour', () => {
-    expect(labels(shortcutBarItems('tour', true, false))).toEqual(['switch PR', 'switch tabs', 'search', 'sidebar']);
+    expect(labels(shortcutBarItems('tour', true, false))).toEqual(workspaceLabels);
     expect(labels(shortcutBarItems('code', true, false))).toContain('viewed');
   });
 
   it('keeps only modified shortcuts when single-key shortcuts are off', () => {
-    expect(labels(shortcutBarItems('code', false))).toEqual(['sidebar']);
+    expect(labels(shortcutBarItems('code', false))).toEqual(['sidebar', 'copy PR link']);
   });
 });
 

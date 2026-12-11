@@ -40,6 +40,20 @@ describe('workspace keyboard dispatcher', () => {
     expect(workspaceCommand(key('b', { metaKey: true }), { ...ready, mac: true })).toBe('toggle-rail');
   });
 
+  it('copies the PR link with the platform modifier and Shift even when single-key shortcuts are off', () => {
+    const mac = { ...ready, mac: true, singleKeyEnabled: false };
+    expect(workspaceCommand(key('C', { metaKey: true, shiftKey: true }), mac)).toBe('copy-link');
+    expect(workspaceCommand(key('C', { ctrlKey: true, shiftKey: true }), ready)).toBe('copy-link');
+    expect(workspaceCommand(key('c', { metaKey: true }), mac)).toBeUndefined();
+    expect(workspaceCommand(key('C', { ctrlKey: true, shiftKey: true }), mac)).toBeUndefined();
+  });
+
+  it('does not copy from outside the PR workspace or over an open modal', () => {
+    const copy = { ctrlKey: true, shiftKey: true };
+    expect(workspaceCommand(key('C', { ...copy, target: element('DIV', []) }), ready)).toBeUndefined();
+    expect(workspaceCommand(key('C', copy), { ...ready, overlayOpen: true })).toBeUndefined();
+  });
+
   it('never handles a key another owner already handled', () => {
     expect(workspaceCommand(key('j', { defaultPrevented: true }), ready)).toBeUndefined();
     expect(workspaceCommand(key('b', { ctrlKey: true, defaultPrevented: true }), ready)).toBeUndefined();

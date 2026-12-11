@@ -6,6 +6,7 @@ import { announce } from '@renderer/lib/announce';
 import { gitHubPullRequestDetailQueryOptions } from '@renderer/queries/github';
 import type { DiffSyntaxTheme, GitHubPullRequestInbox, GitHubPullRequestSummary } from '@shared/types';
 import { loadPullRequestDetailTab, PULL_REQUEST_DETAIL_TAB_KEY, PULL_REQUEST_DETAIL_TABS, type PullRequestDetailTab } from '../pullRequestDetailTab';
+import { copyPullRequestLink } from '../pullRequestLinkClipboard';
 import { PullRequestReviewView } from '../PullRequestReviewView';
 import { PullRequestListRail } from '../rail/PullRequestListRail';
 import {
@@ -255,6 +256,15 @@ function PullRequestWorkspaceBody({
       case 'toggle-rail':
         shortcutUsed('Mod+B');
         setRailOpen(!railOpen);
+        return;
+      case 'copy-link':
+        void copyPullRequestLink(pullRequest.url, navigator.clipboard).then(
+          () => {
+            shortcutUsed('Mod+Shift+C');
+            announce('GitHub link copied.');
+          },
+          () => announce('The pull request link could not be copied.')
+        );
         return;
       case 'help': setShortcutsOpen(true);
     }

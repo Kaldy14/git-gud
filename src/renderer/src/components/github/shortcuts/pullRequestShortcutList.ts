@@ -29,6 +29,7 @@ export const PULL_REQUEST_SHORTCUTS: readonly PullRequestShortcut[] = [
   { keys: ['H', 'L'], label: 'switch tabs', description: 'Previous or next tab', area: 'Tabs' },
   { keys: ['/'], label: 'search', description: 'Search the pull request list', area: 'Pull requests' },
   { keys: ['Mod', 'B'], label: 'sidebar', description: 'Show or hide the pull request list', area: 'Pull requests', modified: true },
+  { keys: ['Mod', 'Shift', 'C'], label: 'copy PR link', description: 'Copy the pull request’s GitHub URL', area: 'Pull requests', modified: true },
   { keys: ['↑', '↓', 'Enter'], label: 'move', description: 'Move through the list and open a pull request (list focused)', area: 'Pull requests', dialogOnly: true },
   { keys: ['←', '→'], label: 'steps', description: 'Previous or next tour step', area: 'Tour', tabs: ['tour'] },
   { keys: ['R'], label: 'reviewed', description: 'Mark the step reviewed and go to the next one', area: 'Tour', tabs: ['tour'] },

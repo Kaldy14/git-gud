@@ -1,12 +1,12 @@
 import { useEffect, useRef } from 'react';
 
-import { isModB, isWithinPullRequestWorkspace, pullRequestShortcutKey, singleKeyShortcutsEnabled } from '../shortcuts/pullRequestShortcuts';
+import { isModB, isModShiftC, isWithinPullRequestWorkspace, pullRequestShortcutKey, singleKeyShortcutsEnabled } from '../shortcuts/pullRequestShortcuts';
 
 // The workspace's own keys: J/K switch pull requests, H/L switch tabs, `/` searches the list,
-// Mod+B shows or hides the list, `?` lists every shortcut. ReviewView and the Tour own their keys
+// Mod+B toggles the list, Mod+Shift+C copies the PR URL, and `?` lists every shortcut. ReviewView and the Tour own their keys
 // and mark what they handle with preventDefault, so this listener (window, bubble phase) runs last.
 
-export type WorkspaceCommand = 'next' | 'previous' | 'next-tab' | 'previous-tab' | 'search' | 'toggle-rail' | 'help';
+export type WorkspaceCommand = 'next' | 'previous' | 'next-tab' | 'previous-tab' | 'search' | 'toggle-rail' | 'copy-link' | 'help';
 
 const SINGLE_KEY_COMMANDS: Record<string, WorkspaceCommand> = {
   j: 'next',
@@ -32,8 +32,9 @@ export function workspaceCommand(
   { singleKeyEnabled, overlayOpen, mac }: { singleKeyEnabled: boolean; overlayOpen: boolean; mac?: boolean }
 ): WorkspaceCommand | undefined {
   if (event.defaultPrevented || overlayOpen || !isWithinPullRequestWorkspace(event.target)) return undefined;
-  // Mod+B has a modifier, so it also works from a text field and with single-key shortcuts off.
+  // Modified shortcuts also work from text fields and with single-key shortcuts off.
   if (isModB(event, mac)) return 'toggle-rail';
+  if (isModShiftC(event, mac)) return 'copy-link';
   if (!singleKeyEnabled) return undefined;
   const key = pullRequestShortcutKey(event);
   return key === undefined ? undefined : SINGLE_KEY_COMMANDS[key];

@@ -41,6 +41,15 @@ export function isWithinPullRequestWorkspace(target: EventTarget | null): boolea
 /** Mod+B: Meta on macOS, Ctrl elsewhere, with no other modifier. */
 export function isModB(event: ShortcutEvent, mac = isMacPlatform()): boolean {
   if (event.key.toLowerCase() !== 'b' || event.altKey || event.shiftKey) return false;
+  return hasPrimaryModifier(event, mac);
+}
+
+export function isModShiftC(event: ShortcutEvent, mac = isMacPlatform()): boolean {
+  if (event.key.toLowerCase() !== 'c' || event.altKey || !event.shiftKey || event.isComposing) return false;
+  return hasPrimaryModifier(event, mac);
+}
+
+function hasPrimaryModifier(event: ShortcutEvent, mac: boolean): boolean {
   return mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
 }
 
@@ -97,7 +106,7 @@ function isMacPlatform(): boolean {
 // the action happens, so a refused or out-of-range key stays quiet.
 const usedListeners = new Set<(chip: string) => void>();
 
-/** `chip` is the key as the bar labels it (`J`, `←`, `[`, or `Mod` plus a letter joined as `Mod+B`). */
+/** `chip` is the bar's key label (`J`, `←`, `[`) or a combination joined with `+` (`Mod+Shift+C`). */
 export function shortcutUsed(chip: string): void {
   for (const listener of usedListeners) listener(chip);
 }

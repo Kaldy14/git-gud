@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2026.12.2] - 2026-12-11
+
+### Added
+
+- Copy the open pull request's GitHub URL with Command+Shift+C on macOS or Ctrl+Shift+C on Windows and Linux.
+
 ## [2026.12.1] - 2026-12-06
 
 ### Fixed
