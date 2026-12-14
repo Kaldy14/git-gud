@@ -1,4 +1,4 @@
-import type { CommitGraphRow, GraphRefChip } from '@shared/types';
+import type { CommitGraphRow, GitRemoteBranchRef, GraphRefChip } from '@shared/types';
 
 import { branchNameFromRemoteRef } from '@renderer/lib/gitRefs';
 
@@ -46,6 +46,15 @@ export function findSelectedContextMenuRow(
   }
 
   return rows.find((row) => row.sha === selectedSha);
+}
+
+export function findRemoteBranchForMenu(
+  name: string | undefined,
+  sha: string,
+  remoteBranches: readonly GitRemoteBranchRef[] | undefined
+): GitRemoteBranchRef | undefined {
+  // Never infer a deletion target from a commit or a shared short branch name.
+  return name ? remoteBranches?.find((branch) => branch.name === name && branch.sha === sha) : undefined;
 }
 
 export function registerRefClick(

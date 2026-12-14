@@ -4,6 +4,7 @@ import type { CommitGraphRow } from '@shared/types';
 
 import {
   findCurrentBranchName,
+  findRemoteBranchForMenu,
   findSelectedContextMenuRow,
   orderSelectedCommitsForCherryPick,
   preferredBranchName,
@@ -26,6 +27,20 @@ describe('graph keyboard context menu targeting', () => {
 });
 
 describe('graph branch targeting', () => {
+  it('targets the clicked remote even when two remotes share a branch name and tip', () => {
+    const [origin, fork] = ['origin', 'fork'].map((remote) => ({
+      name: `${remote}/evidence/pr-24`,
+      fullName: `refs/remotes/${remote}/evidence/pr-24`,
+      remote,
+      sha: 'tip'
+    }));
+
+    expect(findRemoteBranchForMenu(fork.name, 'tip', [origin, fork])).toBe(fork);
+    expect(findRemoteBranchForMenu(undefined, 'tip', [fork])).toBeUndefined();
+    expect(findRemoteBranchForMenu(fork.name, 'tip', [origin])).toBeUndefined();
+    expect(findRemoteBranchForMenu(fork.name, 'old-tip', [fork])).toBeUndefined();
+  });
+
   it('finds the checked-out local branch from graph refs', () => {
     const rows = [
       {

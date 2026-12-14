@@ -4517,6 +4517,7 @@ export function WorkspaceShell(): ReactElement {
                   onStashDrop={handleStashDrop}
                   onCheckoutBranch={handleCheckoutBranch}
                   localBranches={repositoryQuery.data?.refs.localBranches}
+                  remoteBranches={repositoryQuery.data?.refs.remoteBranches}
                   canSetBranchUpstream={Boolean(repositoryQuery.data?.refs.remoteBranches.length)}
                   pullRequestsByBranch={pullRequestsByBranch.local}
                   onCopyBranchName={handleCopyBranchName}
@@ -4528,6 +4529,7 @@ export function WorkspaceShell(): ReactElement {
                   onRenameBranch={handleRenameBranch}
                   onViewPullRequest={handleViewPullRequest}
                   onActivateRemoteBranch={handleActivateRemoteBranch}
+                  onDeleteRemoteBranch={handleDeleteRemoteBranch}
                   onMergeBranch={handleMergeBranch}
                   onRebaseOntoBranch={handleRebaseOntoBranch}
                   onInteractiveRebaseOntoBranch={handleInteractiveRebaseOntoBranch}

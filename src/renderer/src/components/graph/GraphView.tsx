@@ -74,6 +74,7 @@ import { TagMenuItems } from '@renderer/components/operations/TagMenuItems';
 import { ContextMenuSeparator, ContextMenuSurface } from '@renderer/components/ui/context-menu';
 import {
   findCurrentBranchName,
+  findRemoteBranchForMenu,
   findSelectedContextMenuRow,
   orderSelectedCommitsForCherryPick,
   preferredBranchName,
@@ -90,6 +91,7 @@ import type {
   CommitGraphRow,
   GitBranchRef,
   GitHubPullRequestSummary,
+  GitRemoteBranchRef,
   GitStashRefInput,
   GitTagDeleteInput,
   GraphMachine,
@@ -120,6 +122,7 @@ type GraphViewProps = {
   rows: CommitGraphRow[];
   linkedWorktreeBranches: ReadonlySet<string>;
   localBranches?: readonly GitBranchRef[];
+  remoteBranches?: readonly GitRemoteBranchRef[];
   canSetBranchUpstream?: boolean;
   pullRequestsByBranch?: ReadonlyMap<string, GitHubPullRequestSummary>;
   selectedSha?: string;
@@ -152,6 +155,7 @@ type GraphViewProps = {
   onReviewBranch?: (name: string, sha: string) => Promise<void> | void;
   onViewPullRequest?: (pullRequest: GitHubPullRequestSummary) => Promise<void> | void;
   onActivateRemoteBranch?: (name: string) => Promise<void> | void;
+  onDeleteRemoteBranch?: (branch: GitRemoteBranchRef) => void;
   onMergeBranch?: (name: string) => Promise<void> | void;
   onRebaseOntoBranch?: (name: string) => Promise<void> | void;
   onInteractiveRebaseOntoBranch?: (name: string) => Promise<void> | void;
@@ -192,6 +196,7 @@ const DEFAULT_GRAPH_COLUMN_VISIBILITY: GraphColumnVisibility = {
 type CommitContextMenuState = {
   kind: 'commit';
   row: CommitGraphRow;
+  remoteBranchName?: string;
   x: number;
   y: number;
 };
@@ -224,6 +229,7 @@ export function GraphView({
   rows,
   linkedWorktreeBranches,
   localBranches,
+  remoteBranches,
   canSetBranchUpstream = false,
   pullRequestsByBranch,
   selectedSha,
@@ -256,6 +262,7 @@ export function GraphView({
   onReviewBranch,
   onViewPullRequest,
   onActivateRemoteBranch,
+  onDeleteRemoteBranch,
   onMergeBranch,
   onRebaseOntoBranch,
   onInteractiveRebaseOntoBranch,
@@ -534,7 +541,7 @@ export function GraphView({
     }
   }, [graphContentWidth, graphScrollLeft, graphWidth]);
 
-  function handleContextMenu(event: MouseEvent<HTMLDivElement>, row: CommitGraphRow): void {
+  function handleContextMenu(event: MouseEvent<HTMLElement>, row: CommitGraphRow, remoteBranchName?: string): void {
     event.preventDefault();
     setTagCreation(undefined);
     selectionAnchorShaRef.current = row.sha;
@@ -548,6 +555,7 @@ export function GraphView({
     setContextMenu({
       kind: 'commit',
       row,
+      remoteBranchName,
       x: event.clientX,
       y: event.clientY
     });
@@ -594,7 +602,14 @@ export function GraphView({
     onSelectRow(row.sha);
   }
 
-  function handleBranchContextMenu(event: MouseEvent<HTMLElement>, row: CommitGraphRow, branchName: string): void {
+  function handleBranchContextMenu(event: MouseEvent<HTMLElement>, row: CommitGraphRow, ref: GraphRefChip): void {
+    const branchName = ref.label;
+    if (ref.kind === 'remote') {
+      event.stopPropagation();
+      handleContextMenu(event, row, branchName);
+      return;
+    }
+
     if (!currentBranchName) {
       return;
     }
@@ -946,7 +961,7 @@ export function GraphView({
                       onSelect={(event) => handleRowClick(event, row)}
                       onContextMenu={(event) => handleContextMenu(event, row)}
                       onRefClick={(ref) => handleRefClick(row, ref)}
-                      onBranchContextMenu={(event, branchName) => handleBranchContextMenu(event, row, branchName)}
+                      onBranchContextMenu={(event, ref) => handleBranchContextMenu(event, row, ref)}
                       onTagContextMenu={(event, tagName) => handleTagContextMenu(event, row, tagName)}
                       onCreateTag={
                         onCreateTagAtCommit
@@ -1077,6 +1092,8 @@ export function GraphView({
           onCherryPickCommit={onCherryPickCommit}
           onRevertCommit={onRevertCommit}
           onResetToCommit={onResetToCommit}
+          remoteBranch={findRemoteBranchForMenu(contextMenu.remoteBranchName, contextMenu.row.sha, remoteBranches)}
+          onDeleteRemoteBranch={onDeleteRemoteBranch}
           currentBranchName={currentBranchName}
           isOperationBusy={isOperationBusy}
         />
@@ -1105,7 +1122,7 @@ type GraphRowViewProps = {
   onSelect: (event: MouseEvent<HTMLDivElement>) => void;
   onContextMenu: (event: MouseEvent<HTMLDivElement>) => void;
   onRefClick: (ref: GraphRefChip) => void;
-  onBranchContextMenu: (event: MouseEvent<HTMLElement>, branchName: string) => void;
+  onBranchContextMenu: (event: MouseEvent<HTMLElement>, ref: GraphRefChip) => void;
   onTagContextMenu: (event: MouseEvent<HTMLElement>, tagName: string) => void;
   onCreateTag?: (name: string) => Promise<boolean>;
   suggestedTagName?: string;
@@ -1629,7 +1646,7 @@ function RefChipStack({
   currentColor: string;
   pendingRef?: CheckoutTransition['targetRef'];
   onRefClick: (ref: GraphRefChip) => void;
-  onBranchContextMenu: (event: MouseEvent<HTMLElement>, branchName: string) => void;
+  onBranchContextMenu: (event: MouseEvent<HTMLElement>, ref: GraphRefChip) => void;
   onTagContextMenu: (event: MouseEvent<HTMLElement>, tagName: string) => void;
 }): ReactElement | null {
   const displayRefs = coalesceRemotePeers(refs);
@@ -1700,7 +1717,7 @@ function RefChipView({
   currentColor: string;
   pendingRef?: CheckoutTransition['targetRef'];
   onRefClick: (ref: GraphRefChip) => void;
-  onBranchContextMenu: (event: MouseEvent<HTMLElement>, branchName: string) => void;
+  onBranchContextMenu: (event: MouseEvent<HTMLElement>, ref: GraphRefChip) => void;
   onTagContextMenu: (event: MouseEvent<HTMLElement>, tagName: string) => void;
 }): ReactElement {
   const { kind, label, remotePeerLabels, machinePeers } = chip;
@@ -1783,8 +1800,8 @@ function RefChipView({
         onRefClick(chip);
       }}
       onContextMenu={(event) => {
-        if (kind === 'branch') {
-          onBranchContextMenu(event, label);
+        if (kind === 'branch' || kind === 'remote') {
+          onBranchContextMenu(event, chip);
         } else if (kind === 'tag') {
           onTagContextMenu(event, label);
         }
@@ -2469,6 +2486,8 @@ function GraphContextMenu({
   onCherryPickCommit,
   onRevertCommit,
   onResetToCommit,
+  remoteBranch,
+  onDeleteRemoteBranch,
   currentBranchName,
   isOperationBusy
 }: {
@@ -2491,6 +2510,8 @@ function GraphContextMenu({
   onCherryPickCommit?: (sha: string) => Promise<void> | void;
   onRevertCommit?: (sha: string) => Promise<void> | void;
   onResetToCommit?: (sha: string) => Promise<void> | void;
+  remoteBranch?: GitRemoteBranchRef;
+  onDeleteRemoteBranch?: GraphViewProps['onDeleteRemoteBranch'];
   currentBranchName?: string;
   isOperationBusy: boolean;
 }): ReactElement {
@@ -2788,6 +2809,21 @@ function GraphContextMenu({
             <GitBranch size={14} />
             <span>Copy branch name</span>
           </button>
+          {remoteBranch && onDeleteRemoteBranch ? (
+            <button
+              className="menu-row"
+              type="button"
+              role="menuitem"
+              disabled={isOperationBusy}
+              onClick={() => {
+                onDeleteRemoteBranch(remoteBranch);
+                onClose();
+              }}
+            >
+              <Trash2 size={14} />
+              <span>Delete remote branch…</span>
+            </button>
+          ) : null}
         </>
       )}
     </ContextMenuSurface>
