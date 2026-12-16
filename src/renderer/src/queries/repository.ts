@@ -686,25 +686,35 @@ export function scopesForRepositoryChange(event: RepoChangedEvent): readonly Git
     return allRepositoryInvalidations;
   }
 
-  if (
-    hasWorktreeChange &&
-    normalizedPaths.length > 0 &&
-    event.reasons.every((reason) => reason === 'worktree')
-  ) {
-    const normalizedRepoPath = event.repoPath
-      .replaceAll('\\', '/')
-      .toLowerCase()
-      .replace(/\/+$/, '');
-    const currentPathChanges = normalizedPaths.filter((path) =>
-      isPathInsideRepository(path, normalizedRepoPath)
-    );
+  if (hasWorktreeChange && event.reasons.every((reason) => reason === 'worktree')) {
+    if (event.worktreeScope === 'current') {
+      return currentWorktreeInvalidations;
+    }
 
-    if (currentPathChanges.length === 0) {
+    if (event.worktreeScope === 'linked') {
       return ['graph'];
     }
 
-    if (currentPathChanges.length === normalizedPaths.length) {
-      return currentWorktreeInvalidations;
+    if (event.worktreeScope === 'both') {
+      return allRepositoryInvalidations;
+    }
+
+    if (normalizedPaths.length > 0) {
+      const normalizedRepoPath = event.repoPath
+        .replaceAll('\\', '/')
+        .toLowerCase()
+        .replace(/\/+$/, '');
+      const currentPathChanges = normalizedPaths.filter((path) =>
+        isPathInsideRepository(path, normalizedRepoPath)
+      );
+
+      if (currentPathChanges.length === 0) {
+        return ['graph'];
+      }
+
+      if (currentPathChanges.length === normalizedPaths.length) {
+        return currentWorktreeInvalidations;
+      }
     }
   }
 

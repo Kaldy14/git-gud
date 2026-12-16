@@ -1720,6 +1720,7 @@ export type RepoChangedEvent = {
   reasons: Array<'git-dir' | 'common-dir' | 'worktree'>;
   path?: string;
   paths: string[];
+  worktreeScope?: 'current' | 'linked' | 'both';
   happenedAt: string;
   invalidates?: GitQueryInvalidation[];
   lastFetchedAt?: string;

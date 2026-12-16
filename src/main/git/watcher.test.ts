@@ -254,6 +254,56 @@ describe('RepoWatcherRegistry mutation suppression', () => {
     expect(events[0]?.paths).toEqual(['/repo/src/first.ts', '/repo/src/second.ts']);
     await registry.closeAll();
   });
+
+  it('preserves current-only and linked-only worktreeScope when bulk edits overflow maxPendingPaths', async () => {
+    const { emitWorktreeChange, events, registry } = createRegistry();
+    registry.syncWorktrees(repository.path, ['/linked']);
+
+    for (let index = 0; index < 40; index += 1) {
+      emitWorktreeChange(`src/file-${index}.ts`);
+    }
+    await vi.advanceTimersByTimeAsync(350);
+    expect(events[0]?.paths).toEqual([]);
+    expect(events[0]?.worktreeScope).toBe('current');
+
+    for (let index = 0; index < 40; index += 1) {
+      mocks.nativeCallbacks.get('/linked')?.('change', `src/linked-${index}.ts`);
+    }
+    await vi.advanceTimersByTimeAsync(350);
+    expect(events[1]?.paths).toEqual([]);
+    expect(events[1]?.worktreeScope).toBe('linked');
+
+    await registry.closeAll();
+  });
+
+  it('suppresses trailing Git metadata events briefly after a successful mutation without delaying worktree edits', async () => {
+    const { emitWorktreeChange, events, registry } = createRegistry();
+
+    await registry.runDuringMutation(repository.path, async () => {
+      mocks.nativeCallbacks.get('/repo/.git')?.('change', 'index');
+    });
+
+    // Trailing OS metadata event arrives 50ms after git exits: suppressed.
+    await vi.advanceTimersByTimeAsync(50);
+    mocks.nativeCallbacks.get('/repo/.git')?.('change', 'index');
+    mocks.nativeCallbacks.get('/repo/.git/refs')?.('change', 'heads/main');
+
+    // Immediate external worktree edit is still delivered.
+    emitWorktreeChange('src/edited-after-commit.ts');
+    await vi.advanceTimersByTimeAsync(350);
+
+    expect(events).toHaveLength(1);
+    expect(events[0]?.reasons).toEqual(['worktree']);
+    expect(events[0]?.paths).toEqual(['/repo/src/edited-after-commit.ts']);
+
+    // External metadata change after grace window is delivered normally.
+    mocks.nativeCallbacks.get('/repo/.git/refs')?.('change', 'heads/main');
+    await vi.advanceTimersByTimeAsync(350);
+    expect(events).toHaveLength(2);
+    expect(events[1]?.reasons).toEqual(['git-dir']);
+
+    await registry.closeAll();
+  });
 });
 
 function createRegistry(): {

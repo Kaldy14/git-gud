@@ -250,6 +250,35 @@ describe('repository watcher invalidation', () => {
       )
     ).toEqual(['overview', 'graph']);
   });
+
+  it('preserves worktree invalidation scope when bulk edits overflow paths', () => {
+    expect(
+      scopesForRepositoryChange(
+        repoChange({
+          paths: [],
+          worktreeScope: 'current'
+        })
+      )
+    ).toEqual(['overview', 'wip-detail', 'file-diff', 'conflict-file', 'review-plan']);
+
+    expect(
+      scopesForRepositoryChange(
+        repoChange({
+          paths: [],
+          worktreeScope: 'linked'
+        })
+      )
+    ).toEqual(['graph']);
+
+    expect(
+      scopesForRepositoryChange(
+        repoChange({
+          paths: [],
+          worktreeScope: 'both'
+        })
+      )
+    ).toEqual(['overview', 'graph', 'wip-detail', 'file-diff', 'conflict-file', 'review-plan']);
+  });
 });
 
 describe('graph cache pruning', () => {

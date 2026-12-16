@@ -1,11 +1,13 @@
 import { existsSync, watch, type FSWatcher as NativeFsWatcher } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { lstat, readdir } from 'node:fs/promises';
+import { isAbsolute, join, sep } from 'node:path';
 
 import chokidar, { type FSWatcher as ChokidarWatcher } from 'chokidar';
 
 import type { RepoChangedEvent, RepositorySummary } from '@shared/types';
 
 type WatchReason = RepoChangedEvent['reason'];
+type WorktreeChangeScope = NonNullable<RepoChangedEvent['worktreeScope']>;
 
 type WatchTarget = {
   path: string;
@@ -23,12 +25,15 @@ type ActiveRepoWatch = {
   pendingReasons: Set<WatchReason>;
   pendingPaths: Set<string>;
   pendingUnknownPaths: boolean;
+  pendingWorktreeScope?: WorktreeChangeScope;
   mutationDepth: number;
   refMutationDepth: number;
   mutationFailed: boolean;
+  suppressMetadataUntil: number;
   suppressedReasons: Set<WatchReason>;
   suppressedPaths: Set<string>;
   suppressedUnknownPaths: boolean;
+  suppressedWorktreeScope?: WorktreeChangeScope;
 };
 
 type CloseableWatcher = {
@@ -83,8 +88,9 @@ export class RepoWatcherRegistry {
         continue;
       }
 
+      const scope: WorktreeChangeScope = worktreePath === activeWatch.repoPath ? 'current' : 'linked';
       const watcher = this.subscribe({ path: worktreePath, reason: 'worktree' }, (changedPath) => {
-        this.enqueueChange(activeWatch, 'worktree', changedPath);
+        this.enqueueChange(activeWatch, 'worktree', changedPath, scope);
       });
 
       if (watcher) {
@@ -184,6 +190,7 @@ export class RepoWatcherRegistry {
       mutationDepth: 0,
       refMutationDepth: 0,
       mutationFailed: false,
+      suppressMetadataUntil: 0,
       suppressedReasons: new Set(),
       suppressedPaths: new Set(),
       suppressedUnknownPaths: false
@@ -208,7 +215,7 @@ export class RepoWatcherRegistry {
 
   private syncInitialWorktree(activeWatch: ActiveRepoWatch, repoPath: string): void {
     const watcher = this.subscribe({ path: repoPath, reason: 'worktree' }, (changedPath) => {
-      this.enqueueChange(activeWatch, 'worktree', changedPath);
+      this.enqueueChange(activeWatch, 'worktree', changedPath, 'current');
     });
 
     if (watcher) {
@@ -216,16 +223,26 @@ export class RepoWatcherRegistry {
     }
   }
 
-  private enqueueChange(activeWatch: ActiveRepoWatch, reason: WatchReason, changedPath: string | undefined): void {
+  private enqueueChange(
+    activeWatch: ActiveRepoWatch,
+    reason: WatchReason,
+    changedPath: string | undefined,
+    worktreeScope?: WorktreeChangeScope
+  ): void {
     if (this.watches.get(activeWatch.repoPath) !== activeWatch) {
       return;
     }
     if (activeWatch.mutationDepth > 0 || (activeWatch.refMutationDepth > 0 && reason !== 'worktree')) {
       activeWatch.suppressedUnknownPaths = recordChange(activeWatch.suppressedReasons, activeWatch.suppressedPaths, reason, changedPath) || activeWatch.suppressedUnknownPaths;
+      activeWatch.suppressedWorktreeScope = mergeWorktreeScope(activeWatch.suppressedWorktreeScope, worktreeScope);
+      return;
+    }
+    if (reason !== 'worktree' && Date.now() < activeWatch.suppressMetadataUntil) {
       return;
     }
 
     activeWatch.pendingUnknownPaths = recordChange(activeWatch.pendingReasons, activeWatch.pendingPaths, reason, changedPath) || activeWatch.pendingUnknownPaths;
+    activeWatch.pendingWorktreeScope = mergeWorktreeScope(activeWatch.pendingWorktreeScope, worktreeScope);
     this.schedulePendingChange(activeWatch);
   }
 
@@ -235,7 +252,12 @@ export class RepoWatcherRegistry {
     }
 
     if (activeWatch.mutationFailed) {
+      activeWatch.suppressMetadataUntil = 0;
       activeWatch.pendingUnknownPaths ||= activeWatch.suppressedUnknownPaths;
+      activeWatch.pendingWorktreeScope = mergeWorktreeScope(
+        activeWatch.pendingWorktreeScope,
+        activeWatch.suppressedWorktreeScope
+      );
       for (const reason of activeWatch.suppressedReasons) {
         activeWatch.pendingReasons.add(reason);
       }
@@ -249,12 +271,16 @@ export class RepoWatcherRegistry {
       if (activeWatch.suppressedReasons.size > 0) {
         this.schedulePendingChange(activeWatch);
       }
+    } else {
+      // Absorb trailing OS notifications for Git metadata written by the mutation that just finished.
+      activeWatch.suppressMetadataUntil = Date.now() + postMutationMetadataGraceMs;
     }
 
     activeWatch.mutationFailed = false;
     activeWatch.suppressedReasons.clear();
     activeWatch.suppressedPaths.clear();
     activeWatch.suppressedUnknownPaths = false;
+    activeWatch.suppressedWorktreeScope = undefined;
   }
 
   private schedulePendingChange(activeWatch: ActiveRepoWatch): void {
@@ -267,9 +293,11 @@ export class RepoWatcherRegistry {
     activeWatch.pendingTimer = setTimeout(() => {
       const reasons = [...activeWatch.pendingReasons];
       const paths = activeWatch.pendingUnknownPaths ? [] : [...activeWatch.pendingPaths];
+      const worktreeScope = activeWatch.pendingWorktreeScope;
       activeWatch.pendingReasons.clear();
       activeWatch.pendingPaths.clear();
       activeWatch.pendingUnknownPaths = false;
+      activeWatch.pendingWorktreeScope = undefined;
       activeWatch.pendingTimer = undefined;
       activeWatch.pendingSince = undefined;
 
@@ -280,6 +308,7 @@ export class RepoWatcherRegistry {
           reasons,
           path: paths[0],
           paths,
+          ...(worktreeScope ? { worktreeScope } : {}),
           happenedAt: new Date().toISOString()
         });
       }
@@ -315,6 +344,36 @@ export class RepoWatcherRegistry {
 const repoChangeDebounceMs = 350;
 const maxRepoChangeDelayMs = 1000;
 const maxPendingPaths = 32;
+const postMutationMetadataGraceMs = 150;
+
+const ignoredWorktreeDirNames = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'out',
+  'coverage',
+  '.next',
+  '.nuxt',
+  '.turbo',
+  '.cache',
+  '.vite',
+  '.parcel-cache',
+  '.venv',
+  '__pycache__'
+]);
+
+const ignoredWorktreeSegmentPattern =
+  /(?:^|[\\/])(?:\.git|node_modules|dist|out|coverage|\.next|\.nuxt|\.turbo|\.cache|\.vite|\.parcel-cache|\.venv|__pycache__)(?:$|[\\/])/;
+const ignoredGitSegmentPattern = /(?:^|[\\/])(?:objects|hooks|modules)(?:$|[\\/])/;
+
+function mergeWorktreeScope(
+  current: WorktreeChangeScope | undefined,
+  next: WorktreeChangeScope | undefined
+): WorktreeChangeScope | undefined {
+  if (!next) return current;
+  if (!current || current === next) return next;
+  return 'both';
+}
 
 function recordChange(
   reasons: Set<WatchReason>,
@@ -413,7 +472,11 @@ function createNativeGitMetadataWatcher(
 function createNativeWorktreeWatcher(
   repoPath: string,
   onChange: (changedPath: string | undefined) => void
-): NativeFsWatcher | undefined {
+): CloseableWatcher | undefined {
+  if (process.platform === 'linux') {
+    return createPrunedLinuxWorktreeWatcher(repoPath, onChange);
+  }
+
   try {
     const watcher = watch(repoPath, { recursive: true }, (_eventType, filename) => {
       const changedPath = filename
@@ -433,6 +496,122 @@ function createNativeWorktreeWatcher(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * On Linux, `fs.watch(..., { recursive: true })` synchronously walks every
+ * subdirectory—including `node_modules` and `.git/objects`—creating thousands
+ * of inotify descriptors. Watch only non-ignored directories asynchronously
+ * and attach/detach dynamically as directories are created or removed.
+ */
+function createPrunedLinuxWorktreeWatcher(
+  repoPath: string,
+  onChange: (changedPath: string | undefined) => void
+): CloseableWatcher | undefined {
+  let closed = false;
+  const watchersByDir = new Map<string, NativeFsWatcher>();
+
+  const attachDir = (dirPath: string): NativeFsWatcher | undefined => {
+    if (closed || watchersByDir.has(dirPath)) {
+      return watchersByDir.get(dirPath);
+    }
+
+    try {
+      const watcher = watch(dirPath, { recursive: false }, (eventType, filename) => {
+        const changedPath = filename
+          ? isAbsolute(filename)
+            ? filename
+            : join(dirPath, filename)
+          : undefined;
+
+        if (changedPath && shouldIgnoreWorktreePath(changedPath)) {
+          return;
+        }
+
+        onChange(changedPath);
+
+        if (eventType === 'rename' && changedPath && !closed) {
+          void reconcileDirectoryWatch(changedPath);
+        }
+      });
+      watcher.on('error', () => {
+        if (watchersByDir.get(dirPath) === watcher) {
+          watchersByDir.delete(dirPath);
+        }
+        watcher.close();
+      });
+      watchersByDir.set(dirPath, watcher);
+      return watcher;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const detachTree = (removedDir: string): void => {
+    const prefix = removedDir.endsWith(sep) ? removedDir : `${removedDir}${sep}`;
+    for (const [watchedDir, watcher] of watchersByDir) {
+      if (watchedDir === removedDir || watchedDir.startsWith(prefix)) {
+        watchersByDir.delete(watchedDir);
+        watcher.close();
+      }
+    }
+  };
+
+  const walkAndAttach = async (startDir: string): Promise<void> => {
+    const queue = [startDir];
+    while (queue.length > 0 && !closed) {
+      const currentDir = queue.pop()!;
+      let entries;
+      try {
+        entries = await readdir(currentDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      if (closed) return;
+
+      for (const entry of entries) {
+        if (!entry.isDirectory() || ignoredWorktreeDirNames.has(entry.name)) {
+          continue;
+        }
+        const childDir = join(currentDir, entry.name);
+        if (attachDir(childDir)) {
+          queue.push(childDir);
+        }
+      }
+    }
+  };
+
+  const reconcileDirectoryWatch = async (candidatePath: string): Promise<void> => {
+    try {
+      const info = await lstat(candidatePath);
+      if (closed) return;
+      if (info.isDirectory() && !info.isSymbolicLink() && !watchersByDir.has(candidatePath)) {
+        if (attachDir(candidatePath)) {
+          await walkAndAttach(candidatePath);
+        }
+      }
+    } catch {
+      if (!closed) {
+        detachTree(candidatePath);
+      }
+    }
+  };
+
+  if (!attachDir(repoPath)) {
+    return undefined;
+  }
+
+  void walkAndAttach(repoPath);
+
+  return {
+    close() {
+      closed = true;
+      for (const watcher of watchersByDir.values()) {
+        watcher.close();
+      }
+      watchersByDir.clear();
+    }
+  };
 }
 
 function gitMetadataTargets(gitRoot: string, reason: WatchReason): WatchTarget[] {
@@ -459,10 +638,8 @@ function dedupeTargets(targets: WatchTarget[]): WatchTarget[] {
   return deduped;
 }
 
-function shouldIgnoreWorktreePath(candidatePath: string): boolean {
-  return candidatePath
-    .split(/[\\/]/)
-    .some((part) => part === '.git' || part === 'node_modules' || part === 'dist' || part === 'out' || part === 'coverage');
+export function shouldIgnoreWorktreePath(candidatePath: string): boolean {
+  return ignoredWorktreeSegmentPattern.test(candidatePath);
 }
 
 function shouldIgnoreWatchPath(target: WatchTarget, candidatePath: string): boolean {
@@ -477,7 +654,5 @@ function shouldIgnoreWatchPath(target: WatchTarget, candidatePath: string): bool
   // updates are watched separately; Git Gud does not display FETCH_HEAD.
   if (target.depth === 0 && candidatePath === join(target.path, 'FETCH_HEAD')) return true;
 
-  return candidatePath
-    .split(/[\\/]/)
-    .some((part) => part === 'objects' || part === 'hooks' || part === 'modules');
+  return ignoredGitSegmentPattern.test(candidatePath);
 }
