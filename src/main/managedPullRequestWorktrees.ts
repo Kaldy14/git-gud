@@ -14,6 +14,7 @@ import type {
 import { isExternalApplicationId } from '@shared/externalApplications';
 import type { GitRemote, RepoTab } from '@shared/types';
 
+import { createCachedStore } from './cachedStore';
 import { launchExternalApplication } from './externalApplications';
 import { gitExecutor, type GitExecutor } from './git/exec';
 import { parseWorktreeList } from './git/parsers/worktree';
@@ -53,14 +54,16 @@ type PrepareInput = {
 
 const staleWorktreeAgeMs = 24 * 60 * 60 * 1_000;
 const maximumLeaseAgeMs = 7 * staleWorktreeAgeMs;
-const managedWorktreeStore = new Store<ManagedWorktreeStoreShape>({
-  name: 'git-gud-review-worktrees',
-  clearInvalidConfig: true,
-  ...testStoreDirectory('review-worktrees'),
-  defaults: {
-    entries: []
-  }
-});
+const managedWorktreeStore = createCachedStore(
+  new Store<ManagedWorktreeStoreShape>({
+    name: 'git-gud-review-worktrees',
+    clearInvalidConfig: true,
+    ...testStoreDirectory('review-worktrees'),
+    defaults: {
+      entries: []
+    }
+  })
+);
 const persistentRegistry: ManagedPullRequestWorktreeRegistry = {
   list: () => normalizeEntries(managedWorktreeStore.get('entries', [])),
   save: (entry) => {

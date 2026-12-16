@@ -13,6 +13,7 @@ import {
 import { reviewGuidePatchLines } from '@shared/reviewGuide';
 import type { GitHubPullRequestLocator, GitReviewPlan } from '@shared/types';
 
+import { createCachedStore } from './cachedStore';
 import { runClaudePrompt } from './claudeHarness';
 import { runPiPrompt } from './piHarness';
 
@@ -83,7 +84,10 @@ export class PullRequestTourManager {
 
   constructor(
     private readonly engine: PullRequestTourEngine,
-    private readonly store: Pick<Store<TourStoreShape>, 'get' | 'set'>
+    private readonly store: {
+      get<K extends keyof TourStoreShape>(key: K): TourStoreShape[K];
+      set<K extends keyof TourStoreShape>(key: K, value: TourStoreShape[K]): void;
+    }
   ) {}
 
   getState(locator: GitHubPullRequestLocator): PullRequestTourState {
@@ -126,12 +130,17 @@ let manager: PullRequestTourManager | undefined;
 
 // Created lazily so tests and non-Electron imports never touch the store.
 export function pullRequestTourManager(): PullRequestTourManager {
-  manager ??= new PullRequestTourManager(piPullRequestTourEngine, new Store<TourStoreShape>({
-    name: 'git-gud-pull-request-guides',
-    clearInvalidConfig: true,
-    ...(process.env.NODE_ENV === 'test' ? { cwd: join(tmpdir(), 'git-gud-vitest-store', 'pull-request-guides') } : {}),
-    defaults: { tours: {} }
-  }));
+  manager ??= new PullRequestTourManager(
+    piPullRequestTourEngine,
+    createCachedStore(
+      new Store<TourStoreShape>({
+        name: 'git-gud-pull-request-guides',
+        clearInvalidConfig: true,
+        ...(process.env.NODE_ENV === 'test' ? { cwd: join(tmpdir(), 'git-gud-vitest-store', 'pull-request-guides') } : {}),
+        defaults: { tours: {} }
+      })
+    )
+  );
   return manager;
 }
 

@@ -7,6 +7,8 @@ import { safeStorage } from 'electron';
 
 import type { PortainerConnection, PortainerConnectionInput } from '@shared/types';
 
+import { createCachedStore } from './cachedStore';
+
 type PortainerConnectionStoreShape = {
   connections: PortainerConnection[];
   encryptedTokens: Record<string, string>;
@@ -34,15 +36,17 @@ export type ResolvedPortainerConnection = {
   accessToken: string;
 };
 
-const store = new Store<PortainerConnectionStoreShape>({
-  name: 'git-gud-portainer',
-  clearInvalidConfig: true,
-  ...testStoreDirectory('portainer'),
-  defaults: {
-    connections: [],
-    encryptedTokens: {}
-  }
-});
+const store = createCachedStore(
+  new Store<PortainerConnectionStoreShape>({
+    name: 'git-gud-portainer',
+    clearInvalidConfig: true,
+    ...testStoreDirectory('portainer'),
+    defaults: {
+      connections: [],
+      encryptedTokens: {}
+    }
+  })
+);
 
 const electronSecretCodec: PortainerSecretCodec = {
   isAvailable: () => safeStorage.isEncryptionAvailable(),

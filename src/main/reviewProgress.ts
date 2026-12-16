@@ -5,6 +5,8 @@ import Store from 'electron-store';
 
 import type { GitReviewProgressUpdate } from '@shared/types';
 
+import { createCachedStore } from './cachedStore';
+
 type PersistedReviewTarget = {
   updatedAt: string;
   reviewedChunkIds: string[];
@@ -18,14 +20,16 @@ const MAX_TARGETS_PER_REPOSITORY = 50;
 const MAX_CHUNKS_PER_TARGET = 10_000;
 const chunkIdPattern = /^[a-f0-9]{64}$/;
 
-const reviewProgressStore = new Store<ReviewProgressStoreShape>({
-  name: 'git-gud-review-progress',
-  clearInvalidConfig: true,
-  ...testStoreDirectory('review-progress'),
-  defaults: {
-    targetsByRepo: {}
-  }
-});
+const reviewProgressStore = createCachedStore(
+  new Store<ReviewProgressStoreShape>({
+    name: 'git-gud-review-progress',
+    clearInvalidConfig: true,
+    ...testStoreDirectory('review-progress'),
+    defaults: {
+      targetsByRepo: {}
+    }
+  })
+);
 
 export function loadReviewedChunks(
   repoPath: string,

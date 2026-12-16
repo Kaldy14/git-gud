@@ -8,6 +8,7 @@ import Store from 'electron-store';
 
 import type { GitHubCliAccount, GitIdentity, GitProfile, RepoProfileState, WorkspaceState } from '@shared/types';
 
+import { createCachedStore } from './cachedStore';
 import { gitExecutor } from './git/exec';
 
 type ProfileStoreShape = {
@@ -22,20 +23,30 @@ type StoredProfileAssignment = {
   repositoryIdentity?: string;
 };
 
-const profileStore = new Store<ProfileStoreShape>({
-  name: 'git-gud-profiles',
-  ...testStoreDirectory('profiles'),
-  clearInvalidConfig: true,
-  defaults: {
-    profiles: [],
-    assignmentsByRepo: {}
-  }
-});
+const profileStore = createCachedStore(
+  new Store<ProfileStoreShape>({
+    name: 'git-gud-profiles',
+    ...testStoreDirectory('profiles'),
+    clearInvalidConfig: true,
+    defaults: {
+      profiles: [],
+      assignmentsByRepo: {}
+    }
+  })
+);
+
+let cachedProfilesRevision = -1;
+let cachedProfiles: GitProfile[] | undefined;
 
 export function listProfiles(): GitProfile[] {
   const storedProfiles: unknown = profileStore.get('profiles', []);
+  if (cachedProfiles && cachedProfilesRevision === profileStore.revision) {
+    return [...cachedProfiles];
+  }
 
-  return normalizeStoredProfiles(storedProfiles);
+  cachedProfiles = normalizeStoredProfiles(storedProfiles);
+  cachedProfilesRevision = profileStore.revision;
+  return [...cachedProfiles];
 }
 
 export async function listGitHubAccounts(): Promise<GitHubCliAccount[]> {
@@ -308,7 +319,9 @@ export async function getRepoProfileState(
         source: 'profile' as const
       }
     : configuredIdentity;
-  const suggestedProfile = activeProfile ? undefined : suggestProfileForRepository(repoPath, remoteUrls);
+  const suggestedProfile = activeProfile
+    ? undefined
+    : suggestProfileForRepository(profiles, repoPath, remoteUrls);
 
   return {
     profiles,
@@ -319,9 +332,11 @@ export async function getRepoProfileState(
   };
 }
 
-function suggestProfileForRepository(repoPath: string, remoteUrls: string[]): GitProfile | undefined {
-  const profiles = listProfiles();
-
+function suggestProfileForRepository(
+  profiles: readonly GitProfile[],
+  repoPath: string,
+  remoteUrls: string[]
+): GitProfile | undefined {
   return profiles.find((profile) => {
     const patterns = profile.remoteUrlPatterns ?? [];
     return patterns.some((pattern) => repoPath.includes(pattern) || remoteUrls.some((url) => url.includes(pattern)));

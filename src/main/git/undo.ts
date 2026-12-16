@@ -5,6 +5,7 @@ import Store from 'electron-store';
 
 import type { GitUndoEntry } from '@shared/types';
 
+import { createCachedStore } from '../cachedStore';
 import { GitCommandError, gitExecutor } from './exec';
 
 type UndoStoreShape = {
@@ -25,14 +26,19 @@ const gitUndoOperations = new Set<GitUndoEntry['operation']>([
   'tag-delete'
 ]);
 
-const undoStore = new Store<UndoStoreShape>({
-  name: 'git-gud-undo',
-  ...testStoreDirectory('undo'),
-  clearInvalidConfig: true,
-  defaults: {
-    entriesByRepo: {}
-  }
-});
+const undoStore = createCachedStore(
+  new Store<UndoStoreShape>({
+    name: 'git-gud-undo',
+    ...testStoreDirectory('undo'),
+    clearInvalidConfig: true,
+    defaults: {
+      entriesByRepo: {}
+    }
+  })
+);
+
+let cachedUndoEntriesRevision = -1;
+let cachedUndoEntriesByRepo: Record<string, GitUndoEntry[]> | undefined;
 
 export function recordUndoEntry(entry: GitUndoEntry): GitUndoEntry {
   const entriesByRepo = readUndoEntriesByRepo();
@@ -262,11 +268,17 @@ async function validateMissingRef(
 
 function readUndoEntriesByRepo(): Record<string, GitUndoEntry[]> {
   const storedEntries: unknown = undoStore.get('entriesByRepo', {});
+  if (cachedUndoEntriesByRepo && cachedUndoEntriesRevision === undoStore.revision) {
+    return cachedUndoEntriesByRepo;
+  }
+
   const entriesByRepo: Record<string, GitUndoEntry[]> = Object.create(null) as Record<string, GitUndoEntry[]>;
   let repaired = false;
 
   if (!isRecord(storedEntries)) {
     undoStore.set('entriesByRepo', entriesByRepo);
+    cachedUndoEntriesByRepo = entriesByRepo;
+    cachedUndoEntriesRevision = undoStore.revision;
     return entriesByRepo;
   }
 
@@ -291,6 +303,8 @@ function readUndoEntriesByRepo(): Record<string, GitUndoEntry[]> {
     undoStore.set('entriesByRepo', entriesByRepo);
   }
 
+  cachedUndoEntriesByRepo = entriesByRepo;
+  cachedUndoEntriesRevision = undoStore.revision;
   return entriesByRepo;
 }
 

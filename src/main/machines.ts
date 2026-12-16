@@ -16,6 +16,7 @@ import type {
   RepoTab
 } from '@shared/types';
 
+import { createCachedStore } from './cachedStore';
 import { gitExecutor } from './git/exec';
 import { machineFileDiffCommand, machineSnapshotCommand, machineTestCommand, machineUploadPackCommand, parseMachineSnapshot } from './git/parsers/machine';
 import { createProfileCommandEnv } from './profiles';
@@ -47,12 +48,14 @@ const SSH_OPTIONS = [
   ])
 ] as const;
 
-const store = new Store<MachineStoreShape>({
-  name: 'git-gud-machines',
-  clearInvalidConfig: true,
-  ...(process.env.NODE_ENV === 'test' ? { cwd: join(tmpdir(), 'git-gud-vitest-store', 'machines') } : {}),
-  defaults: { machines: [] }
-});
+const store = createCachedStore(
+  new Store<MachineStoreShape>({
+    name: 'git-gud-machines',
+    clearInvalidConfig: true,
+    ...(process.env.NODE_ENV === 'test' ? { cwd: join(tmpdir(), 'git-gud-vitest-store', 'machines') } : {}),
+    defaults: { machines: [] }
+  })
+);
 
 const snapshots = new Map<string, RemoteMachineRepository>();
 const inflight = new Map<string, Promise<CommitGraphMachines>>();
@@ -149,10 +152,11 @@ export function loadCommitGraphMachines(tab: MachineTab, runDuringRefMutation: R
   const task = (async (): Promise<CommitGraphMachines> => {
     const results = await Promise.all(listMachines().filter((machine) => machine.enabled)
       .map((machine) => loadMachineRepository(tab, machine, runDuringRefMutation)));
+    const currentMachines = listMachines();
     return {
       repoPath: tab.path,
       machines: results.map((result) => result.snapshot).filter((snapshot) =>
-        listMachines().some((machine) => machine.enabled && machine.id === snapshot.machine.id && machine.sshHost === snapshot.machine.sshHost)),
+        currentMachines.some((machine) => machine.enabled && machine.id === snapshot.machine.id && machine.sshHost === snapshot.machine.sshHost)),
       refsChanged: results.some((result) => result.refsChanged)
     };
   })().finally(() => inflight.delete(tab.path));

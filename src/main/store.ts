@@ -43,6 +43,7 @@ import {
   upsertRepositoryTab
 } from '@shared/workspace';
 
+import { createCachedStore } from './cachedStore';
 import { listProfiles } from './profiles';
 import { normalizeSavedWindowState, type SavedWindowState } from './windowState';
 
@@ -79,23 +80,30 @@ export type DashboardActionRunsRecordResult = {
   notify: boolean;
 };
 
-const store = new Store<StoreShape>({
-  name: 'git-gud-workspace',
-  clearInvalidConfig: true,
-  ...testStoreDirectory('workspace'),
-  defaults: {
-    workspace: createDefaultWorkspaceState(),
-    workspacesByProfile: {},
-    settings: createDefaultAppSettings(),
-    dashboards: [],
-    selectedDashboardIds: {},
-    dashboardActionAlerts: {
-      alerts: [],
-      sources: {}
-    },
-    repositoryFetchTimestamps: {}
-  }
-});
+const store = createCachedStore(
+  new Store<StoreShape>({
+    name: 'git-gud-workspace',
+    clearInvalidConfig: true,
+    ...testStoreDirectory('workspace'),
+    defaults: {
+      workspace: createDefaultWorkspaceState(),
+      workspacesByProfile: {},
+      settings: createDefaultAppSettings(),
+      dashboards: [],
+      selectedDashboardIds: {},
+      dashboardActionAlerts: {
+        alerts: [],
+        sources: {}
+      },
+      repositoryFetchTimestamps: {}
+    }
+  })
+);
+
+let cachedStoredWorkspacesRevision = -1;
+let cachedStoredWorkspaces: Record<string, WorkspaceState> | undefined;
+let cachedDashboardAlertsRevision = -1;
+let cachedDashboardAlerts: StoredDashboardActionAlerts | undefined;
 
 const SELECTION_PERSIST_DELAY_MS = 150;
 const DASHBOARD_ACTION_ALERT_LIMIT = 250;
@@ -326,7 +334,7 @@ export function selectDashboard(profileId: string, dashboardId: string): Dashboa
 }
 
 export function getDashboardActionAlerts(profileId: string): DashboardActionAlertState {
-  const stored = normalizeDashboardActionAlerts(store.get('dashboardActionAlerts'));
+  const stored = getStoredDashboardActionAlerts();
   const alerts = stored.alerts
     .filter((alert) => alert.profileId === profileId)
     .sort((left, right) => right.detectedAt.localeCompare(left.detectedAt));
@@ -342,7 +350,7 @@ export function recordDashboardActionRuns(
   input: GitHubActionsRunsInput,
   result: GitHubActionsRuns
 ): DashboardActionRunsRecordResult {
-  const stored = normalizeDashboardActionAlerts(store.get('dashboardActionAlerts'));
+  const stored = getStoredDashboardActionAlerts();
   const sourceKey = dashboardActionSourceKey(input);
   const previousSource = stored.sources[sourceKey];
   const observedThisSession = observedDashboardActionSourcesThisSession.has(sourceKey);
@@ -413,7 +421,7 @@ export function markDashboardActionAlertsRead(
   alertIds: string[],
   readAt = new Date().toISOString()
 ): DashboardActionAlertState {
-  const stored = normalizeDashboardActionAlerts(store.get('dashboardActionAlerts'));
+  const stored = getStoredDashboardActionAlerts();
   const requestedIds = new Set(alertIds);
   const markAll = requestedIds.size === 0;
   const alerts = stored.alerts.map((alert) =>
@@ -732,7 +740,6 @@ function retainDashboardActionAlerts(
 }
 
 function saveWorkspace(workspace: WorkspaceState, deferPersistence = false): WorkspaceState {
-  const workspacesByProfile = getProfileWorkspaces();
   const activeProfileId = getActiveProfileId();
   const workspaceKey = profileWorkspaceKey(activeProfileId);
   const normalized = workspaceForProfile(normalizeWorkspaceState(workspace), activeProfileId);
@@ -742,6 +749,7 @@ function saveWorkspace(workspace: WorkspaceState, deferPersistence = false): Wor
     return normalized;
   }
 
+  const workspacesByProfile = getProfileWorkspaces();
   cancelPendingWorkspaceWrite(workspaceKey);
   store.set('workspacesByProfile', {
     ...workspacesByProfile,
@@ -751,7 +759,7 @@ function saveWorkspace(workspace: WorkspaceState, deferPersistence = false): Wor
 }
 
 function getProfileWorkspaces(): Record<string, WorkspaceState> {
-  const stored = normalizeStoredProfileWorkspaces(store.get('workspacesByProfile', {}));
+  const stored = getNormalizedStoredProfileWorkspaces();
 
   if (Object.keys(stored).length > 0) {
     return overlayPendingWorkspaceWrites(stored);
@@ -765,6 +773,28 @@ function getProfileWorkspaces(): Record<string, WorkspaceState> {
   store.set('workspacesByProfile', migrated.workspacesByProfile);
   setActiveProfileId(migrated.activeProfileId);
   return overlayPendingWorkspaceWrites(migrated.workspacesByProfile);
+}
+
+function getNormalizedStoredProfileWorkspaces(): Record<string, WorkspaceState> {
+  const raw = store.get('workspacesByProfile', {});
+  if (cachedStoredWorkspaces && cachedStoredWorkspacesRevision === store.revision) {
+    return cachedStoredWorkspaces;
+  }
+
+  cachedStoredWorkspaces = normalizeStoredProfileWorkspaces(raw);
+  cachedStoredWorkspacesRevision = store.revision;
+  return cachedStoredWorkspaces;
+}
+
+function getStoredDashboardActionAlerts(): StoredDashboardActionAlerts {
+  const raw = store.get('dashboardActionAlerts');
+  if (cachedDashboardAlerts && cachedDashboardAlertsRevision === store.revision) {
+    return cachedDashboardAlerts;
+  }
+
+  cachedDashboardAlerts = normalizeDashboardActionAlerts(raw);
+  cachedDashboardAlertsRevision = store.revision;
+  return cachedDashboardAlerts;
 }
 
 function scheduleWorkspaceWrite(workspaceKey: string, workspace: WorkspaceState): void {
