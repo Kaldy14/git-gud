@@ -305,11 +305,14 @@ export async function assignProfileToRepository(
 export async function getRepoProfileState(
   repoPath: string,
   assignedProfileId: string | undefined,
-  remoteUrls: string[] = []
+  remoteUrls: readonly string[] | Promise<readonly string[]> = []
 ): Promise<RepoProfileState> {
   const profiles = listProfiles();
   const activeProfile = assignedProfileId ? profiles.find((profile) => profile.id === assignedProfileId) : undefined;
-  const configuredIdentity = await readEffectiveIdentity(repoPath);
+  const [configuredIdentity, resolvedRemoteUrls] = await Promise.all([
+    readEffectiveIdentity(repoPath),
+    remoteUrls
+  ]);
   const identityMatchesActiveProfile = activeProfile
     ? configuredIdentity.name === activeProfile.name && configuredIdentity.email === activeProfile.email
     : undefined;
@@ -321,7 +324,7 @@ export async function getRepoProfileState(
     : configuredIdentity;
   const suggestedProfile = activeProfile
     ? undefined
-    : suggestProfileForRepository(profiles, repoPath, remoteUrls);
+    : suggestProfileForRepository(profiles, repoPath, resolvedRemoteUrls);
 
   return {
     profiles,
@@ -335,7 +338,7 @@ export async function getRepoProfileState(
 function suggestProfileForRepository(
   profiles: readonly GitProfile[],
   repoPath: string,
-  remoteUrls: string[]
+  remoteUrls: readonly string[]
 ): GitProfile | undefined {
   return profiles.find((profile) => {
     const patterns = profile.remoteUrlPatterns ?? [];
@@ -438,17 +441,46 @@ async function clearAssignedProfileFromRepository(
   }
 }
 
+type ScopedConfigValue = {
+  scope: string;
+  value: string;
+};
+
+type ScopedIdentityConfig = {
+  userName?: ScopedConfigValue;
+  userEmail?: ScopedConfigValue;
+  hasAuthorOverride: boolean;
+};
+
 async function readEffectiveIdentity(repoPath: string): Promise<GitIdentity> {
-  const [name, email, authorIdent] = await Promise.all([
-    readScopedConfig(repoPath, 'user.name'),
-    readScopedConfig(repoPath, 'user.email'),
-    readAuthorIdentity(repoPath)
-  ]);
+  const hasAuthorEnvOverride = Boolean(
+    process.env.GIT_AUTHOR_NAME || process.env.GIT_AUTHOR_EMAIL || process.env.EMAIL
+  );
+  const config = await readScopedIdentityConfig(repoPath);
+  const name = config.userName;
+  const email = config.userEmail;
+
+  if (
+    !hasAuthorEnvOverride &&
+    !config.hasAuthorOverride &&
+    name &&
+    email &&
+    isDirectIdentValue(name.value) &&
+    isDirectIdentValue(email.value)
+  ) {
+    return {
+      name: name.value,
+      email: email.value,
+      source: selectIdentitySource(name.scope ?? email.scope)
+    };
+  }
+
+  const authorIdent = await readAuthorIdentity(repoPath);
 
   if (authorIdent || name || email) {
     return {
-      name: authorIdent?.name ?? name?.value,
-      email: authorIdent?.email ?? email?.value,
+      name: authorIdent?.name ?? name?.value.trim(),
+      email: authorIdent?.email ?? email?.value.trim(),
       source: selectIdentitySource(name?.scope ?? email?.scope)
     };
   }
@@ -458,23 +490,62 @@ async function readEffectiveIdentity(repoPath: string): Promise<GitIdentity> {
   };
 }
 
-async function readScopedConfig(repoPath: string, key: string): Promise<{ scope: string; value: string } | undefined> {
+async function readScopedIdentityConfig(repoPath: string): Promise<ScopedIdentityConfig> {
   try {
-    const result = await gitExecutor.run(['config', '--show-scope', '--get', key], { cwd: repoPath });
-    const value = result.stdout.trim();
-    const [scope, configValue] = value.split('\t', 2);
+    const result = await gitExecutor.run(['config', '--show-scope', '--null', '--list'], {
+      cwd: repoPath,
+      allowedExitCodes: [0, 1]
+    });
+    return parseScopedIdentityConfig(result.stdout);
+  } catch {
+    return { hasAuthorOverride: false };
+  }
+}
 
-    if (!scope || !configValue) {
-      return undefined;
+function parseScopedIdentityConfig(output: string): ScopedIdentityConfig {
+  const result: ScopedIdentityConfig = { hasAuthorOverride: false };
+
+  if (!output) {
+    return result;
+  }
+
+  const fields = output.split('\0');
+
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const scope = fields[index];
+    const entry = fields[index + 1];
+
+    if (!scope || !entry) {
+      continue;
     }
 
-    return {
-      scope,
-      value: configValue
-    };
-  } catch {
-    return undefined;
+    const newlineIndex = entry.indexOf('\n');
+    const key = (newlineIndex === -1 ? entry : entry.slice(0, newlineIndex)).toLowerCase();
+
+    if (key === 'author.name' || key === 'author.email') {
+      result.hasAuthorOverride = true;
+      continue;
+    }
+
+    if (key !== 'user.name' && key !== 'user.email') {
+      continue;
+    }
+
+    const rawValue = newlineIndex === -1 ? '' : entry.slice(newlineIndex + 1);
+    const nextValue = rawValue.trim() ? { scope, value: rawValue } : undefined;
+
+    if (key === 'user.name') {
+      result.userName = nextValue;
+    } else {
+      result.userEmail = nextValue;
+    }
   }
+
+  return result;
+}
+
+function isDirectIdentValue(value: string): boolean {
+  return value.length > 0 && value === value.trim() && !/[<>\r\n]/.test(value);
 }
 
 async function readLocalConfig(repoPath: string, key: string): Promise<string | undefined> {

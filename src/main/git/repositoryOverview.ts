@@ -18,22 +18,26 @@ type StatusReadOptions = {
   aheadBehind?: boolean;
 };
 
-export async function loadRepositoryOverview(tab: Pick<RepoTab, 'path' | 'assignedProfileId'>): Promise<GitRepositoryOverview> {
+export async function loadRepositoryOverview(
+  tab: Pick<RepoTab, 'path' | 'assignedProfileId'> & Partial<Pick<RepoTab, 'gitDir'>>
+): Promise<GitRepositoryOverview> {
   const env = createProfileCommandEnv(tab.assignedProfileId);
-  const [status, refs, remotes, worktrees, stashes] = await Promise.all([
-    loadStatus(tab.path, env),
+  const statusPromise = loadStatus(tab.path, env);
+  const remotesPromise = loadRemotes(tab.path, env);
+  const remoteUrlsPromise = remotesPromise.then((remotes) =>
+    remotes
+      .flatMap((remote) => [remote.fetchUrl, remote.pushUrl])
+      .filter((url): url is string => typeof url === 'string')
+  );
+  const [status, refs, remotes, worktrees, stashes, conflictState, latestUndo, profileState] = await Promise.all([
+    statusPromise,
     loadRefs(tab.path, env),
-    loadRemotes(tab.path, env),
+    remotesPromise,
     loadWorktrees(tab.path, env),
-    loadStashes(tab.path, env)
-  ]);
-  const remoteUrls = remotes
-    .flatMap((remote) => [remote.fetchUrl, remote.pushUrl])
-    .filter((url): url is string => typeof url === 'string');
-  const [conflictState, latestUndo, profileState] = await Promise.all([
-    loadConflictState(tab.path, env, status),
+    loadStashes(tab.path, env),
+    loadConflictState(tab.path, env, statusPromise, tab.gitDir),
     loadLatestUndoEntry(tab.path, env),
-    getRepoProfileState(tab.path, tab.assignedProfileId, remoteUrls)
+    getRepoProfileState(tab.path, tab.assignedProfileId, remoteUrlsPromise)
   ]);
 
   return {

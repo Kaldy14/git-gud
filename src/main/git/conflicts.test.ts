@@ -50,6 +50,26 @@ describe('loadConflictState', () => {
     }
   });
 
+  it('checks conflict control paths directly without spawning git when gitDir is known', async () => {
+    const repoPath = await mkdtemp(join(tmpdir(), 'git-gud-conflicts-'));
+
+    try {
+      const gitDir = join(repoPath, '.git');
+      await mkdir(gitDir);
+      await writeFile(join(gitDir, 'CHERRY_PICK_HEAD'), 'abc123\n');
+      const run = vi.spyOn(gitExecutor, 'run');
+
+      const state = await loadConflictState(repoPath, undefined, cleanStatus(), gitDir);
+
+      expect(state.operation).toBe('cherry-pick');
+      expect(state.isActive).toBe(true);
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      await rm(repoPath, { recursive: true, force: true });
+    }
+  });
+
   it('loads both sides of common conflict types and stages an edited result', async () => {
     const repoPath = await mkdtemp(join(tmpdir(), 'git-gud-conflicts-'));
 

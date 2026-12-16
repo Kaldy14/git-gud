@@ -31,7 +31,7 @@ const CONFLICT_FILE_INVALIDATIONS: readonly GitQueryInvalidation[] = [
   'review-plan'
 ];
 
-type ConflictTab = Pick<RepoTab, 'path' | 'assignedProfileId'>;
+type ConflictTab = Pick<RepoTab, 'path' | 'assignedProfileId'> & Partial<Pick<RepoTab, 'gitDir'>>;
 
 type UnmergedEntry = {
   stage: 1 | 2 | 3;
@@ -42,13 +42,13 @@ type UnmergedEntry = {
 export async function loadConflictState(
   repoPath: string,
   env?: NodeJS.ProcessEnv,
-  status?: GitStatusSummary
+  status?: GitStatusSummary | Promise<GitStatusSummary>,
+  gitDir?: string
 ): Promise<GitConflictState> {
-  const resolvedStatus = status ?? (await loadConflictStatus(repoPath, env));
-  const [rebaseMerge, rebaseApply, mergeHead, cherryPickHead, revertHead] = await loadGitPathPresence(
-    repoPath,
-    env
-  );
+  const [resolvedStatus, [rebaseMerge, rebaseApply, mergeHead, cherryPickHead, revertHead]] = await Promise.all([
+    status ? Promise.resolve(status) : loadConflictStatus(repoPath, env),
+    loadGitPathPresence(repoPath, env, gitDir)
+  ]);
   const operation = selectConflictOperation({
     rebaseMerge,
     rebaseApply,
@@ -73,7 +73,7 @@ export async function loadConflictState(
 export async function loadConflictFile(tab: ConflictTab, path: string): Promise<GitConflictFile> {
   assertSafeRelativePath(path);
   const env = withLiteralPathspecs(createProfileCommandEnv(tab.assignedProfileId));
-  const conflictState = await loadConflictState(tab.path, env);
+  const conflictState = await loadConflictState(tab.path, env, undefined, tab.gitDir);
 
   if (!conflictState.files.some((file) => file.path === path)) {
     throw new Error(`${path} is not currently conflicted.`);
@@ -121,7 +121,7 @@ export async function resolveConflictFile(
 ): Promise<GitOperationResult> {
   assertSafeRelativePath(input.path);
   const env = withLiteralPathspecs(createProfileCommandEnv(tab.assignedProfileId));
-  const conflictState = await loadConflictState(tab.path, env);
+  const conflictState = await loadConflictState(tab.path, env, undefined, tab.gitDir);
 
   if (!conflictState.files.some((file) => file.path === input.path)) {
     throw new Error(`${input.path} is not currently conflicted.`);
@@ -167,7 +167,7 @@ export async function resolveConflictFile(
   return {
     repoPath: tab.path,
     happenedAt: new Date().toISOString(),
-    conflictState: await loadConflictState(tab.path, env),
+    conflictState: await loadConflictState(tab.path, env, undefined, tab.gitDir),
     invalidates: [...CONFLICT_FILE_INVALIDATIONS]
   };
 }
@@ -404,7 +404,24 @@ function selectConflictOperation(paths: {
   return undefined;
 }
 
-async function loadGitPathPresence(repoPath: string, env: NodeJS.ProcessEnv | undefined): Promise<boolean[]> {
+async function loadGitPathPresence(
+  repoPath: string,
+  env: NodeJS.ProcessEnv | undefined,
+  gitDir?: string
+): Promise<boolean[]> {
+  if (gitDir) {
+    return Promise.all(
+      CONFLICT_GIT_PATHS.map(async (pathName) => {
+        try {
+          await access(resolve(gitDir, pathName));
+          return true;
+        } catch {
+          return false;
+        }
+      })
+    );
+  }
+
   const result = await gitExecutor.run(
     ['rev-parse', ...CONFLICT_GIT_PATHS.flatMap((pathName) => ['--git-path', pathName])],
     { cwd: repoPath, env }

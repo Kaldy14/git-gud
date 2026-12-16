@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { GitProfile } from '@shared/types';
 
@@ -430,6 +430,42 @@ describe('repository profiles', () => {
       const author = await gitExecutor.run(['log', '-1', '--format=%an%x00%ae'], { cwd: repoPath });
       expect(author.stdout.trim()).toBe(`${assigned.name}\0${assigned.email}`);
     } finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it('reads configured effective identity in one git command and falls back when author config overrides it', async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), 'git-gud-profiles-'));
+
+    try {
+      const repoPath = await createRepository(rootPath);
+      const run = vi.spyOn(gitExecutor, 'run');
+
+      const directState = await getRepoProfileState(repoPath, undefined, Promise.resolve([]));
+      expect(directState.effectiveIdentity).toEqual({
+        name: 'Original User',
+        email: 'original@example.test',
+        source: 'repo-config'
+      });
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run.mock.calls[0]?.[0]).toEqual(['config', '--show-scope', '--null', '--list']);
+
+      run.mockClear();
+      await gitExecutor.run(['config', '--local', 'author.name', 'Override Author'], {
+        cwd: repoPath,
+        kind: 'mutation'
+      });
+      run.mockClear();
+
+      const overrideState = await getRepoProfileState(repoPath, undefined, []);
+      expect(overrideState.effectiveIdentity).toEqual({
+        name: 'Override Author',
+        email: 'original@example.test',
+        source: 'repo-config'
+      });
+      expect(run.mock.calls.some(([args]) => args[0] === 'var' && args[1] === 'GIT_AUTHOR_IDENT')).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
       await rm(rootPath, { recursive: true, force: true });
     }
   });
