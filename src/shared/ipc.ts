@@ -117,6 +117,11 @@ export type RepositoryCloneInput = {
   directoryName?: string;
 };
 
+export type GitHubPullRequestJobStatesResult = {
+  tours: PullRequestTourState[];
+  bugFinders: BugFinderResult[];
+};
+
 export type IpcChannelMap = {
   'app:pull-request-deep-links-ready': {
     args: [];
@@ -647,6 +652,10 @@ export type IpcChannelMap = {
     result: OpenPullRequestInApplicationResult;
   };
   'bug-finder:request': { args: [request: BugFinderRequest]; result: BugFinderResult };
+  'github:pull-request-job-states': {
+    args: [locators: GitHubPullRequestLocator[]];
+    result: GitHubPullRequestJobStatesResult;
+  };
   'github:pull-request-tour-state': {
     args: [locator: GitHubPullRequestLocator];
     result: PullRequestTourState;
@@ -872,6 +881,9 @@ export type RendererApi = {
     input: OpenPullRequestInApplicationInput
   ) => Promise<OpenPullRequestInApplicationResult>;
   bugFinder: (request: BugFinderRequest) => Promise<BugFinderResult>;
+  getGitHubPullRequestJobStates: (
+    locators: GitHubPullRequestLocator[]
+  ) => Promise<GitHubPullRequestJobStatesResult>;
   getGitHubPullRequestTourState: (locator: GitHubPullRequestLocator) => Promise<PullRequestTourState>;
   startGitHubPullRequestTour: (
     locator: GitHubPullRequestLocator,

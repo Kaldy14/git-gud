@@ -12,15 +12,19 @@ export function BugFinderButton({
   onOpen,
   inReview = false,
   iconOnly = false,
-  active = false
+  active = false,
+  enabled = true,
+  sharedTooltipProvider = false
 }: {
   pullRequest: GitHubPullRequestLocator & { headSha?: string };
   onOpen: () => void;
   inReview?: boolean;
   iconOnly?: boolean;
   active?: boolean;
+  enabled?: boolean;
+  sharedTooltipProvider?: boolean;
 }) {
-  const { state, query, mutation } = useBugFinder(pullRequest);
+  const { state, query, mutation } = useBugFinder(pullRequest, false, enabled);
   const [isConfirming, setIsConfirming] = useState(false);
   const activation = useMutation({
     // Resolves to true when the view should open: a finished report or a failure to explain.
@@ -76,6 +80,42 @@ export function BugFinderButton({
       else announce(`Bug scan started for #${pullRequest.number}`);
     }
   });
+  const tooltip = (
+    <Tooltip.Root>
+      <Tooltip.Trigger asChild>
+        <button
+          type="button"
+          className={`pr-row-guide pr-bug-finder-button${inReview && !iconOnly ? ' pr-bug-finder-button-labelled' : ''}${iconOnly ? ' review-sidebar-tool' : ''}`}
+          data-status={status}
+          aria-label={inReview ? `Bug finder. ${label}` : label}
+          aria-pressed={inReview ? active : undefined}
+          aria-busy={status === 'running'}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (activation.isPending || status === 'loading' || status === 'running') return;
+            // Starting a scan asks first; a finished or failed scan opens straight away.
+            if (status === 'idle' || status === 'stale') setIsConfirming(true);
+            else activate();
+          }}
+        >
+          <Bug size={14} aria-hidden="true" />
+          {inReview && !iconOnly ? <span>Bug finder</span> : null}
+          <span className={iconOnly ? 'review-sidebar-tool-dot' : 'pr-row-guide-dot'} aria-hidden="true" />
+        </button>
+      </Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content
+          className="pr-row-guide-tooltip"
+          side={iconOnly ? 'bottom' : 'top'}
+          sideOffset={8}
+        >
+          {inReview ? <><strong>Bug finder</strong><br />Generate an AI bug report, or open the existing scan and its findings.<br /></> : null}
+          {label}
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+
   return (
     <BackgroundJobConfirm
       open={isConfirming}
@@ -85,43 +125,9 @@ export function BugFinderButton({
       actionLabel={status === 'stale' ? 'Rescan' : 'Run scan'}
       onConfirm={activate}
     >
-    <span className="pr-row-job">
-    <Tooltip.Provider delayDuration={350}>
-      <Tooltip.Root>
-        <Tooltip.Trigger asChild>
-          <button
-            type="button"
-            className={`pr-row-guide pr-bug-finder-button${inReview && !iconOnly ? ' pr-bug-finder-button-labelled' : ''}${iconOnly ? ' review-sidebar-tool' : ''}`}
-            data-status={status}
-            aria-label={inReview ? `Bug finder. ${label}` : label}
-            aria-pressed={inReview ? active : undefined}
-            aria-busy={status === 'running'}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (activation.isPending || status === 'loading' || status === 'running') return;
-              // Starting a scan asks first; a finished or failed scan opens straight away.
-              if (status === 'idle' || status === 'stale') setIsConfirming(true);
-              else activate();
-            }}
-          >
-            <Bug size={14} aria-hidden="true" />
-            {inReview && !iconOnly ? <span>Bug finder</span> : null}
-            <span className={iconOnly ? 'review-sidebar-tool-dot' : 'pr-row-guide-dot'} aria-hidden="true" />
-          </button>
-        </Tooltip.Trigger>
-        <Tooltip.Portal>
-          <Tooltip.Content
-            className="pr-row-guide-tooltip"
-            side={iconOnly ? 'bottom' : 'top'}
-            sideOffset={8}
-          >
-            {inReview ? <><strong>Bug finder</strong><br />Generate an AI bug report, or open the existing scan and its findings.<br /></> : null}
-            {label}
-          </Tooltip.Content>
-        </Tooltip.Portal>
-      </Tooltip.Root>
-    </Tooltip.Provider>
-    </span>
+      <span className="pr-row-job">
+        {sharedTooltipProvider ? tooltip : <Tooltip.Provider delayDuration={350}>{tooltip}</Tooltip.Provider>}
+      </span>
     </BackgroundJobConfirm>
   );
 }

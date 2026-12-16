@@ -4,7 +4,10 @@ import { describe, expect, it } from 'vitest';
 
 import type { GitHubPullRequestSummary } from '@shared/types';
 
+import { PullRequestGuideIndicator } from './PullRequestGuideIndicator';
+import { pullRequestGuideQueryOptions } from './tour/pullRequestTourQuery';
 import { PullRequestInboxView } from './PullRequestInboxView';
+import { bugFinderQueryOptions } from './useBugFinder';
 import { resolvePullRequestGroupExpansion } from './pullRequestInboxGroups';
 import {
   hasPullRequestMergeConflicts,
@@ -229,6 +232,31 @@ describe('pull request inbox status', () => {
       tone: 'danger',
       icon: 'changes'
     });
+  });
+
+  it('polls PR guide and bug-finder queries only when running or actively viewed', () => {
+    const locator = {
+      profileId: 'profile-1',
+      owner: 'acme',
+      repository: 'widgets',
+      number: 42
+    };
+    const guideIdle = pullRequestGuideQueryOptions(locator, false, true);
+    expect(guideIdle.refetchIntervalInBackground).toBe(false);
+    expect(guideIdle.refetchInterval({ state: { data: { tour: null, running: false } } })).toBe(false);
+    expect(guideIdle.refetchInterval({ state: { data: { tour: null, running: true } } })).toBe(3_000);
+    expect(pullRequestGuideQueryOptions(locator, true, true).refetchInterval({ state: { data: { tour: null, running: false } } })).toBe(3_000);
+
+    const bugInbox = bugFinderQueryOptions(locator, false, true);
+    expect(bugInbox.refetchIntervalInBackground).toBe(false);
+    expect(bugInbox.refetchInterval({ state: { data: { state: { status: 'idle', findings: [] } } } })).toBe(false);
+    expect(bugInbox.refetchInterval({ state: { data: { state: { status: 'ready', findings: [] } } } })).toBe(false);
+    expect(bugInbox.refetchInterval({ state: { data: { state: { status: 'running', findings: [] } } } })).toBe(1_000);
+
+    const bugActive = bugFinderQueryOptions(locator, true, true);
+    expect(bugActive.refetchInterval({ state: { data: { state: { status: 'ready', findings: [] } } } })).toBe(2_000);
+    expect(bugActive.refetchInterval({ state: { data: { state: { status: 'running', findings: [] } } } })).toBe(1_000);
+    expect(PullRequestGuideIndicator).toBeTypeOf('function');
   });
 });
 

@@ -1,4 +1,4 @@
-import { handleBugFinder } from './bugFinder';
+import { getBugFinderStates, handleBugFinder } from './bugFinder';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -891,6 +891,13 @@ export function registerIpcHandlers(
     openPullRequestInApplication(getOpenRepositoryTab(repoPath), input)
   );
   handle('bug-finder:request', (_event, request) => handleBugFinder(request));
+  handle('github:pull-request-job-states', (_event, locators) => {
+    const tourManager = pullRequestTourManager();
+    return {
+      tours: locators.map((locator) => tourManager.getState(locator)),
+      bugFinders: getBugFinderStates(locators)
+    };
+  });
   handle('github:pull-request-tour-state', (_event, locator) => pullRequestTourManager().getState(locator));
   handle('github:start-pull-request-tour', (_event, locator, sourceFingerprint, headSha, context) => {
     const plan = githubPullRequestReviewPlans.get(locator, sourceFingerprint);

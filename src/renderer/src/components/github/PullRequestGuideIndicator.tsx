@@ -5,28 +5,28 @@ import { Route } from 'lucide-react';
 import { Tooltip } from 'radix-ui';
 
 import type { GitHubPullRequestSummary } from '@shared/types';
-import { pullRequestLocator, pullRequestTourQueryKey, startPullRequestTour, startPullRequestTourMutationKey } from './tour/pullRequestTourQuery';
+import { pullRequestGuideQueryOptions, pullRequestLocator, pullRequestTourQueryKey, startPullRequestTour, startPullRequestTourMutationKey } from './tour/pullRequestTourQuery';
 import { BackgroundJobConfirm } from './BackgroundJobConfirm';
 import { announce } from '../../lib/announce';
 
-export function PullRequestGuideIndicator({ pullRequest, onOpen }: {
+export function PullRequestGuideIndicator({
+  pullRequest,
+  onOpen,
+  enabled = true,
+  sharedTooltipProvider = false
+}: {
   pullRequest: GitHubPullRequestSummary;
   onOpen: () => void;
+  enabled?: boolean;
+  sharedTooltipProvider?: boolean;
 }): ReactElement {
   const locator = pullRequestLocator(pullRequest);
   const queryClient = useQueryClient();
   const queryKey = pullRequestTourQueryKey(locator);
   const mutationKey = startPullRequestTourMutationKey(locator);
   const isStarting = useIsMutating({ mutationKey }) > 0;
-  // The same tour the pull request's Tour tab shows; polled quickly only while it is being written.
-  const query = useQuery({
-    queryKey,
-    queryFn: () => window.api.getGitHubPullRequestTourState(locator),
-    staleTime: 0,
-    retry: false,
-    refetchIntervalInBackground: true,
-    refetchInterval: (current) => current.state.data?.running || isStarting ? 3_000 : 15_000
-  });
+  // The same tour the pull request's Tour tab shows; polled only while it is being written.
+  const query = useQuery(pullRequestGuideQueryOptions(locator, isStarting, enabled));
   const generation = useMutation({
     mutationKey,
     mutationFn: async () => {
@@ -58,6 +58,45 @@ export function PullRequestGuideIndicator({ pullRequest, onOpen }: {
     announce(`Writing a tour for #${pullRequest.number}`);
   };
 
+  const tooltip = (
+    <Tooltip.Root>
+      <Tooltip.Trigger asChild>
+        <button
+          className="pr-row-guide"
+          type="button"
+          data-status={status}
+          aria-label={label}
+          aria-disabled={status === 'running' || status === 'loading'}
+          aria-busy={status === 'running'}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (status === 'running' || status === 'loading') return;
+            if (status === 'ready') onOpen();
+            else if (query.isError) void query.refetch();
+            else setIsConfirming(true);
+          }}
+        >
+          <Route size={14} aria-hidden="true" />
+          <span
+            className="pr-row-guide-dot"
+            aria-hidden="true"
+            onAnimationStart={(event) => {
+              // Share the document timeline, including late rows and motion preference changes.
+              for (const animation of event.currentTarget.getAnimations({ subtree: true })) {
+                animation.startTime = 0;
+              }
+            }}
+          />
+        </button>
+      </Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content className="pr-row-guide-tooltip" side="top" sideOffset={8} collisionPadding={12}>
+          {label}
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+
   return (
     <BackgroundJobConfirm
       open={isConfirming}
@@ -67,46 +106,9 @@ export function PullRequestGuideIndicator({ pullRequest, onOpen }: {
       actionLabel={status === 'idle' ? 'Write tour' : 'Rewrite tour'}
       onConfirm={start}
     >
-    <span className="pr-row-job">
-    <Tooltip.Provider delayDuration={350}>
-      <Tooltip.Root>
-        <Tooltip.Trigger asChild>
-          <button
-            className="pr-row-guide"
-            type="button"
-            data-status={status}
-            aria-label={label}
-            aria-disabled={status === 'running' || status === 'loading'}
-            aria-busy={status === 'running'}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (status === 'running' || status === 'loading') return;
-              if (status === 'ready') onOpen();
-              else if (query.isError) void query.refetch();
-              else setIsConfirming(true);
-            }}
-          >
-            <Route size={14} aria-hidden="true" />
-            <span
-              className="pr-row-guide-dot"
-              aria-hidden="true"
-              onAnimationStart={(event) => {
-                // Share the document timeline, including late rows and motion preference changes.
-                for (const animation of event.currentTarget.getAnimations({ subtree: true })) {
-                  animation.startTime = 0;
-                }
-              }}
-            />
-          </button>
-        </Tooltip.Trigger>
-        <Tooltip.Portal>
-          <Tooltip.Content className="pr-row-guide-tooltip" side="top" sideOffset={8} collisionPadding={12}>
-            {label}
-          </Tooltip.Content>
-        </Tooltip.Portal>
-      </Tooltip.Root>
-    </Tooltip.Provider>
-    </span>
+      <span className="pr-row-job">
+        {sharedTooltipProvider ? tooltip : <Tooltip.Provider delayDuration={350}>{tooltip}</Tooltip.Provider>}
+      </span>
     </BackgroundJobConfirm>
   );
 }

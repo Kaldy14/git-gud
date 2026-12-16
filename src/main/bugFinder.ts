@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { app } from 'electron';
 import type { BugFinderRequest, BugFinderResult } from '@shared/bugFinder';
 import { parseBugRequest } from '@shared/bugFinder';
+import type { GitHubPullRequestLocator } from '@shared/types';
 import {
   loadBugFinderHead,
   loadGitHubPullRequestDetail,
@@ -28,6 +29,13 @@ function getStore(): BugFinderStore {
 }
 
 // All app and CLI writes run through one queue per PR, including asynchronous revision checks.
+export function getBugFinderStates(
+  locators: readonly GitHubPullRequestLocator[]
+): BugFinderResult[] {
+  const db = getStore();
+  return locators.map((locator) => ({ state: db.get(locator) }));
+}
+
 export async function handleBugFinder(
   value: BugFinderRequest,
   actor = 'user'

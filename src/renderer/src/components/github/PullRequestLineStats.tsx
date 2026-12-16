@@ -23,8 +23,12 @@ function Counts({ additions, deletions }: LineTotals): ReactElement {
 export function PullRequestLineStats({
   additions,
   deletions,
-  breakdown
-}: LineTotals & { breakdown?: LineBreakdownRow[] }): ReactElement {
+  breakdown,
+  sharedTooltipProvider = false
+}: LineTotals & {
+  breakdown?: LineBreakdownRow[];
+  sharedTooltipProvider?: boolean;
+}): ReactElement {
   const label = lineLabel({ additions, deletions });
   const className = 'pr-line-stats inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-[11px] tabular-nums';
 
@@ -36,22 +40,22 @@ export function PullRequestLineStats({
     );
   }
 
-  return (
-    <Tooltip.Provider delayDuration={150}>
-      <Tooltip.Root>
-        <Tooltip.Trigger asChild>
-          <button type="button" className={`${className} pr-line-stats-trigger`} aria-label={`${label}. Show breakdown by kind`}>
-            <Counts additions={additions} deletions={deletions} />
-          </button>
-        </Tooltip.Trigger>
-        <Tooltip.Portal>
-          <Tooltip.Content className="pr-line-breakdown" side="bottom" align="end" sideOffset={6} collisionPadding={12}>
-            <PullRequestLineBreakdownTable rows={breakdown} additions={additions} deletions={deletions} />
-          </Tooltip.Content>
-        </Tooltip.Portal>
-      </Tooltip.Root>
-    </Tooltip.Provider>
+  const tooltip = (
+    <Tooltip.Root delayDuration={150}>
+      <Tooltip.Trigger asChild>
+        <button type="button" className={`${className} pr-line-stats-trigger`} aria-label={`${label}. Show breakdown by kind`}>
+          <Counts additions={additions} deletions={deletions} />
+        </button>
+      </Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content className="pr-line-breakdown" side="bottom" align="end" sideOffset={6} collisionPadding={12}>
+          <PullRequestLineBreakdownTable rows={breakdown} additions={additions} deletions={deletions} />
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
   );
+
+  return sharedTooltipProvider ? tooltip : <Tooltip.Provider delayDuration={150}>{tooltip}</Tooltip.Provider>;
 }
 
 function PullRequestLineBreakdownTable({ rows, additions, deletions }: LineTotals & { rows: LineBreakdownRow[] }): ReactElement {

@@ -335,6 +335,13 @@ const validators = {
       readOpenPullRequestInApplicationInput
     ),
   'bug-finder:request': (args) => readOnlyArg(args, 'bug-finder:request', 'request', parseBugRequest),
+  'github:pull-request-job-states': (args) =>
+    readOnlyArg(
+      args,
+      'github:pull-request-job-states',
+      'locators',
+      readGitHubPullRequestLocatorList
+    ),
   'github:pull-request-tour-state': (args) =>
     readOnlyArg(args, 'github:pull-request-tour-state', 'locator', readGitHubPullRequestLocator),
   'github:start-pull-request-tour': (args) => readStartPullRequestTourArgs(args),
@@ -693,6 +700,18 @@ function readGitHubPullRequestLocator(value: unknown): GitHubPullRequestLocator 
     repository: readGitHubName(record.repository, 'repository'),
     number: readPositiveInteger(record.number, 'number')
   };
+}
+
+function readGitHubPullRequestLocatorList(value: unknown): GitHubPullRequestLocator[] {
+  if (!Array.isArray(value)) {
+    throw new Error('locators must be an array.');
+  }
+
+  if (value.length > 500) {
+    throw new Error('locators exceeds the maximum batch size of 500.');
+  }
+
+  return value.map((item) => readGitHubPullRequestLocator(item));
 }
 
 function readOpenPullRequestInApplicationInput(

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { settledReviewSummary } from '@shared/pullRequestTour';
+import { settledReviewSummary, type PullRequestTourState } from '@shared/pullRequestTour';
 import type { GitHubPullRequestDetail, GitHubPullRequestLocator } from '@shared/types';
 
 // One cache entry per pull request, shared by the inbox tour button, Overview and the Tour tab.
@@ -15,6 +15,23 @@ export function startPullRequestTourMutationKey(locator: GitHubPullRequestLocato
 
 export function pullRequestLocator(pullRequest: GitHubPullRequestLocator): GitHubPullRequestLocator {
   return { profileId: pullRequest.profileId, owner: pullRequest.owner, repository: pullRequest.repository, number: pullRequest.number };
+}
+
+export function pullRequestGuideQueryOptions(
+  locator: GitHubPullRequestLocator,
+  isStarting = false,
+  enabled = true
+) {
+  return {
+    queryKey: pullRequestTourQueryKey(locator),
+    queryFn: () => window.api.getGitHubPullRequestTourState(locator),
+    staleTime: 30_000,
+    enabled,
+    retry: false,
+    refetchIntervalInBackground: false,
+    refetchInterval: (current: { state: { data?: PullRequestTourState } }) =>
+      current.state.data?.running || isStarting ? 3_000 : false
+  };
 }
 
 // Starts writing a tour for the loaded head; the plan fingerprint ties it to the diff it describes.

@@ -1,6 +1,8 @@
 import { BugFinderButton } from './BugFinderButton';
 import type { ReactElement } from 'react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
+import { Tooltip } from 'radix-ui';
 import {
   AlertTriangle,
   ChevronDown,
@@ -23,6 +25,8 @@ import type {
 } from '@shared/types';
 
 import { PullRequestGuideIndicator } from './PullRequestGuideIndicator';
+import { pullRequestLocator, pullRequestTourQueryKey } from './tour/pullRequestTourQuery';
+import { bugFinderQueryKey } from './useBugFinder';
 import { pullRequestLineBreakdown } from '@shared/lineBreakdown';
 import { PullRequestLineStats } from './PullRequestLineStats';
 import { PullRequestReviewerAvatars } from './PullRequestReviewerAvatars';
@@ -134,6 +138,82 @@ export function PullRequestInboxView({
     () => filterPullRequests(inbox?.pullRequests ?? [], search, updatedRange),
     [inbox?.pullRequests, search, updatedRange]
   );
+  const queryClient = useContext(QueryClientContext);
+  const jobLocators = useMemo(
+    () => (inbox?.pullRequests ?? []).map((pr) => pullRequestLocator(pr)),
+    [inbox?.pullRequests]
+  );
+  const jobLocatorsKey = useMemo(
+    () =>
+      jobLocators
+        .map((locator) => `${locator.profileId}\0${locator.owner}\0${locator.repository}\0${locator.number}`)
+        .join('\n'),
+    [jobLocators]
+  );
+  const canBatchPrefetch =
+    Boolean(queryClient) &&
+    jobLocators.length > 0 &&
+    typeof window !== 'undefined' &&
+    typeof window.api?.getGitHubPullRequestJobStates === 'function';
+  const [batchReadyKey, setBatchReadyKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!canBatchPrefetch || !queryClient) {
+      return;
+    }
+
+    const now = Date.now();
+    const missingLocators = jobLocators.filter((locator) => {
+      const tourState = queryClient.getQueryState(pullRequestTourQueryKey(locator));
+      const bugState = queryClient.getQueryState(bugFinderQueryKey(locator));
+      const tourFresh = tourState?.status === 'success' && now - tourState.dataUpdatedAt < 30_000;
+      const bugFresh = bugState?.status === 'success' && now - bugState.dataUpdatedAt < 30_000;
+      return !tourFresh || !bugFresh;
+    });
+
+    let cancelled = false;
+
+    if (missingLocators.length === 0) {
+      void Promise.resolve().then(() => {
+        if (!cancelled) {
+          setBatchReadyKey(jobLocatorsKey);
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    void window.api
+      .getGitHubPullRequestJobStates(missingLocators)
+      .then((result) => {
+        if (cancelled) return;
+        const updatedAt = Date.now();
+        for (let i = 0; i < missingLocators.length; i += 1) {
+          const locator = missingLocators[i]!;
+          const tour = result.tours[i];
+          const bugFinder = result.bugFinders[i];
+          if (tour) {
+            queryClient.setQueryData(pullRequestTourQueryKey(locator), tour, { updatedAt });
+          }
+          if (bugFinder) {
+            queryClient.setQueryData(bugFinderQueryKey(locator), bugFinder, { updatedAt });
+          }
+        }
+        setBatchReadyKey(jobLocatorsKey);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBatchReadyKey(jobLocatorsKey);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [canBatchPrefetch, jobLocators, jobLocatorsKey, queryClient]);
+
+  const jobQueriesEnabled = !canBatchPrefetch || batchReadyKey === jobLocatorsKey;
   const visibleSuggestions = (inbox?.suggestions ?? []).filter(
     (suggestion) => !dismissedSuggestionIds.has(suggestion.id)
   );
@@ -330,6 +410,7 @@ export function PullRequestInboxView({
             </div>
           ) : null}
 
+          <Tooltip.Provider delayDuration={350}>
           <div className="pr-inbox-groups">
             {PULL_REQUEST_INBOX_GROUPS.map((group) => {
               const rows = scopedPullRequests.filter(
@@ -379,6 +460,7 @@ export function PullRequestInboxView({
                         <PullRequestRow
                           key={pullRequest.id}
                           pullRequest={pullRequest}
+                          jobQueriesEnabled={jobQueriesEnabled}
                           onSelect={() => onSelectPullRequest(pullRequest)}
                           onOpenGuide={() => onSelectPullRequest(pullRequest, true)}
                           onOpenBugFinder={() => onSelectPullRequest(pullRequest, false, true)}
@@ -390,6 +472,7 @@ export function PullRequestInboxView({
               );
             })}
           </div>
+          </Tooltip.Provider>
           {scopedPullRequests.length === 0 ? (
             <div className="pr-inbox-empty-results">
               <Inbox size={20} />
@@ -483,11 +566,13 @@ export function PullRequestInboxView({
 
 function PullRequestRow({
   pullRequest,
+  jobQueriesEnabled,
   onSelect,
   onOpenGuide,
   onOpenBugFinder
 }: {
   pullRequest: GitHubPullRequestSummary;
+  jobQueriesEnabled: boolean;
   onSelect: () => void;
   onOpenGuide: () => void;
   onOpenBugFinder: () => void;
@@ -508,7 +593,12 @@ function PullRequestRow({
         <span className="pr-row-meta">
           {pullRequest.owner}/{pullRequest.repository}#{pullRequest.number}
           <span>·</span>
-          <PullRequestLineStats additions={pullRequest.additions} deletions={pullRequest.deletions} breakdown={pullRequestLineBreakdown(pullRequest)} />
+          <PullRequestLineStats
+            additions={pullRequest.additions}
+            deletions={pullRequest.deletions}
+            breakdown={pullRequestLineBreakdown(pullRequest)}
+            sharedTooltipProvider
+          />
           <span>·</span>
           <span className="pr-row-author">
             {pullRequest.authorAvatarUrl && !didAvatarFail ? (
@@ -542,8 +632,18 @@ function PullRequestRow({
           ? <span className="pr-row-label">{pullRequest.checks.passed}/{pullRequest.checks.passed + pullRequest.checks.failed + pullRequest.checks.pending}</span>
           : <span aria-label="No checks">–</span>}
       </span>
-      <PullRequestGuideIndicator pullRequest={pullRequest} onOpen={onOpenGuide} />
-      <BugFinderButton pullRequest={pullRequest} onOpen={onOpenBugFinder} />
+      <PullRequestGuideIndicator
+        pullRequest={pullRequest}
+        onOpen={onOpenGuide}
+        enabled={jobQueriesEnabled}
+        sharedTooltipProvider
+      />
+      <BugFinderButton
+        pullRequest={pullRequest}
+        onOpen={onOpenBugFinder}
+        enabled={jobQueriesEnabled}
+        sharedTooltipProvider
+      />
       <span className="pr-row-comments" data-empty={pullRequest.comments === 0 || undefined} aria-label={`${pullRequest.comments} comments`}>
         <MessageSquare size={14} />
         <span>{pullRequest.comments}</span>

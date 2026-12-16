@@ -172,6 +172,7 @@ const api: RendererApi = {
   openGitHubPullRequestInApplication: (repoPath, input) =>
     invoke('github:open-pull-request-in-application', repoPath, input),
   bugFinder: (request) => invoke('bug-finder:request', request),
+  getGitHubPullRequestJobStates: (locators) => invoke('github:pull-request-job-states', locators),
   getGitHubPullRequestTourState: (locator) => invoke('github:pull-request-tour-state', locator),
   startGitHubPullRequestTour: (locator, sourceFingerprint, headSha, context) =>
     invoke('github:start-pull-request-tour', locator, sourceFingerprint, headSha, context),
