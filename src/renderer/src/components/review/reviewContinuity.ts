@@ -14,46 +14,89 @@ const STORAGE_KEY = 'git-gud:pr-review-checkpoints:v1';
 const MAX_CHECKPOINT_CHARS = 750_000;
 const MAX_STORE_CHARS = 2_000_000;
 
+type CheckpointStoreCache = {
+  raw: string | null;
+  entries: Record<string, ReviewCheckpoint>;
+  serializedByKey: Record<string, string>;
+};
+
+const checkpointStoreCache = new WeakMap<Pick<Storage, 'getItem'>, CheckpointStoreCache>();
+
 // Preserve signs, whitespace and context. Only hunk coordinates may differ.
 // The grouping ID is deliberately excluded: grouping can change between visits.
 export function reviewChangeKey(chunk: Pick<GitReviewChunk, 'path' | 'patch'>): string {
   const lines = chunk.patch.split('\n');
   const first = lines.findIndex((line) => line.startsWith('@@'));
-  return JSON.stringify([chunk.path, first < 0 ? '' : lines.filter((line) => !line.startsWith('index '))
-    .map((line) => line.replace(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/, '@@')).join('\n')]);
+  if (first < 0) {
+    return JSON.stringify([chunk.path, '']);
+  }
+
+  const normalized: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (line.startsWith('index ')) continue;
+    normalized.push(
+      line.startsWith('@@ ')
+        ? line.replace(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/, '@@')
+        : line
+    );
+  }
+  return JSON.stringify([chunk.path, normalized.join('\n')]);
 }
 
 export function changedReviewLines(chunk: Pick<GitReviewChunk, 'patch'>): string[] {
-  return reviewGuidePatchLines(chunk.patch).flatMap((line) =>
-    line.text.startsWith('+') ? [`right:${line.right}`] : line.text.startsWith('-') ? [`left:${line.left}`] : []);
+  const patchLines = reviewGuidePatchLines(chunk.patch);
+  const changed: string[] = [];
+  for (let i = 0; i < patchLines.length; i += 1) {
+    const line = patchLines[i]!;
+    if (line.text.startsWith('+')) {
+      changed.push(`right:${line.right}`);
+    } else if (line.text.startsWith('-')) {
+      changed.push(`left:${line.left}`);
+    }
+  }
+  return changed;
 }
 
 export function compareReviewCheckpoint(plan: GitReviewPlan, baseSha: string, checkpoint?: ReviewCheckpoint) {
   const hiddenIds = new Set<string>();
   if (!checkpoint) return { hiddenIds, previousChanges: [], matchingIds: hiddenIds };
   const before = new Map<string, ReviewCheckpoint['chunks']>();
-  for (const chunk of checkpoint.chunks) {
+  const checkpointKeys = new Array<string>(checkpoint.chunks.length);
+  for (let i = 0; i < checkpoint.chunks.length; i += 1) {
+    const chunk = checkpoint.chunks[i]!;
     const key = reviewChangeKey(chunk);
-    before.set(key, [...(before.get(key) ?? []), chunk]);
+    checkpointKeys[i] = key;
+    const bucket = before.get(key);
+    if (bucket) bucket.push(chunk);
+    else before.set(key, [chunk]);
   }
-  const current = plan.units.flatMap((unit) => unit.chunks);
+  const currentKeyByChunk = new Map<GitReviewChunk, string>();
   const counts = new Map<string, number>();
-  for (const chunk of current) {
-    const key = reviewChangeKey(chunk);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const unit of plan.units) {
+    for (const chunk of unit.chunks) {
+      const key = reviewChangeKey(chunk);
+      currentKeyByChunk.set(chunk, key);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
   }
-  const previousChanges = checkpoint.chunks.filter((chunk) => !counts.has(reviewChangeKey(chunk)));
+  const previousChanges: ReviewCheckpoint['chunks'] = [];
+  for (let i = 0; i < checkpoint.chunks.length; i += 1) {
+    if (!counts.has(checkpointKeys[i]!)) {
+      previousChanges.push(checkpoint.chunks[i]!);
+    }
+  }
   const matchingIds = new Set<string>();
   // A changed comparison base invalidates the old review even if a patch happens to match.
   if (baseSha !== checkpoint.baseSha) return { hiddenIds, previousChanges, matchingIds };
   const changedOldUnits = new Set(previousChanges.map((chunk) => chunk.unitId));
   for (const unit of plan.units) {
     const relatedChange = unit.chunks.some((chunk) => {
-      const matches = before.get(reviewChangeKey(chunk));
+      const matches = before.get(currentKeyByChunk.get(chunk)!);
       return !matches || matches.some((match) => changedOldUnits.has(match.unitId));
     });
     for (const chunk of unit.chunks) {
-      const key = reviewChangeKey(chunk);
+      const key = currentKeyByChunk.get(chunk)!;
       const matches = before.get(key);
       if (!chunk.omittedReason && chunk.patch.includes('@@') && counts.get(key) === 1 &&
         matches?.length === 1 && matches[0].seen) {
@@ -66,14 +109,23 @@ export function compareReviewCheckpoint(plan: GitReviewPlan, baseSha: string, ch
   return { hiddenIds, previousChanges, matchingIds };
 }
 
-export function checkpointCoverage(chunks: readonly GitReviewChunk[], seen: ReadonlyMap<string, ReadonlySet<string>>) {
+export function checkpointCoverage(
+  chunks: readonly GitReviewChunk[],
+  seen: ReadonlyMap<string, ReadonlySet<string>>,
+  precomputedLines?: ReadonlyMap<string, readonly string[]>
+) {
   let total = 0;
   let viewed = 0;
   for (const chunk of chunks) {
-    const lines = changedReviewLines(chunk);
+    const lines = precomputedLines?.get(chunk.id) ?? changedReviewLines(chunk);
     // Unpreviewable changes cannot count as read and must not make an empty review reach 50%.
     total += Math.max(1, lines.length);
-    viewed += lines.filter((line) => seen.get(chunk.id)?.has(line)).length;
+    const chunkSeen = seen.get(chunk.id);
+    if (chunkSeen && chunkSeen.size > 0) {
+      for (let i = 0; i < lines.length; i += 1) {
+        if (chunkSeen.has(lines[i]!)) viewed += 1;
+      }
+    }
   }
   return { total, viewed, eligible: total > 0 && viewed >= total / 2 };
 }
@@ -98,31 +150,102 @@ function validCheckpoint(value: unknown): value is ReviewCheckpoint {
   return true;
 }
 
-function readCheckpoints(storage: Pick<Storage, 'getItem'>): Record<string, ReviewCheckpoint> {
+function readCheckpointStore(storage: Pick<Storage, 'getItem'>): CheckpointStoreCache {
   try {
     const raw = storage.getItem(STORAGE_KEY);
-    if (!raw || raw.length > MAX_STORE_CHARS) return {};
+    const cached = checkpointStoreCache.get(storage);
+    if (cached && cached.raw === raw) {
+      return cached;
+    }
+
+    if (!raw || raw.length > MAX_STORE_CHARS) {
+      const empty: CheckpointStoreCache = { raw, entries: {}, serializedByKey: {} };
+      checkpointStoreCache.set(storage, empty);
+      return empty;
+    }
+
     const value: unknown = JSON.parse(raw);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-    return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, ReviewCheckpoint] => validCheckpoint(entry[1])));
-  } catch { return {}; }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      const empty: CheckpointStoreCache = { raw, entries: {}, serializedByKey: {} };
+      checkpointStoreCache.set(storage, empty);
+      return empty;
+    }
+
+    const entries: Record<string, ReviewCheckpoint> = {};
+    for (const [entryKey, entryValue] of Object.entries(value)) {
+      if (validCheckpoint(entryValue)) {
+        entries[entryKey] = entryValue;
+      }
+    }
+
+    const next: CheckpointStoreCache = { raw, entries, serializedByKey: {} };
+    checkpointStoreCache.set(storage, next);
+    return next;
+  } catch {
+    return { raw: null, entries: {}, serializedByKey: {} };
+  }
 }
 
 export function loadReviewCheckpoint(storage: Pick<Storage, 'getItem'>, key: string): ReviewCheckpoint | undefined {
-  return readCheckpoints(storage)[key];
+  return readCheckpointStore(storage).entries[key];
 }
 
 export function saveReviewCheckpoint(storage: Pick<Storage, 'getItem' | 'setItem'>, key: string, checkpoint?: ReviewCheckpoint): boolean {
   try {
-    const entries = readCheckpoints(storage);
+    const store = readCheckpointStore(storage);
+    const entries: Record<string, ReviewCheckpoint> = { ...store.entries };
+    const serializedByKey: Record<string, string> = { ...store.serializedByKey };
     delete entries[key];
+    delete serializedByKey[key];
     if (checkpoint) {
-      if (JSON.stringify(checkpoint).length > MAX_CHECKPOINT_CHARS) return false;
+      const serializedCheckpoint = JSON.stringify(checkpoint);
+      if (serializedCheckpoint.length > MAX_CHECKPOINT_CHARS) return false;
       entries[key] = checkpoint;
+      serializedByKey[key] = serializedCheckpoint;
     }
     const ordered = Object.entries(entries).sort((a, b) => b[1].savedAt.localeCompare(a[1].savedAt));
-    while (ordered.length > 20 || JSON.stringify(Object.fromEntries(ordered)).length > MAX_STORE_CHARS) ordered.pop();
-    storage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(ordered)));
+    if (ordered.length > 20) {
+      ordered.length = 20;
+    }
+
+    // Assemble the JSON object from cached per-entry serializations so untouched
+    // PR checkpoints are not re-stringified on every save.
+    const serializedPairs: Array<{ key: string; checkpoint: ReviewCheckpoint; jsonKey: string; jsonValue: string; pairChars: number }> = [];
+    let totalChars = 2; // "{}"
+    for (const [entryKey, entryValue] of ordered) {
+      const jsonKey = JSON.stringify(entryKey);
+      let jsonValue = serializedByKey[entryKey];
+      if (jsonValue === undefined) {
+        jsonValue = JSON.stringify(entryValue);
+        serializedByKey[entryKey] = jsonValue;
+      }
+      const pairChars = jsonKey.length + 1 + jsonValue.length;
+      serializedPairs.push({ key: entryKey, checkpoint: entryValue, jsonKey, jsonValue, pairChars });
+      totalChars += pairChars + (serializedPairs.length > 1 ? 1 : 0);
+    }
+
+    while (serializedPairs.length > 0 && totalChars > MAX_STORE_CHARS) {
+      const removed = serializedPairs.pop()!;
+      totalChars -= removed.pairChars + (serializedPairs.length > 0 ? 1 : 0);
+    }
+
+    const nextEntries: Record<string, ReviewCheckpoint> = {};
+    const nextSerializedByKey: Record<string, string> = {};
+    const parts = new Array<string>(serializedPairs.length);
+    for (let i = 0; i < serializedPairs.length; i += 1) {
+      const item = serializedPairs[i]!;
+      nextEntries[item.key] = item.checkpoint;
+      nextSerializedByKey[item.key] = item.jsonValue;
+      parts[i] = `${item.jsonKey}:${item.jsonValue}`;
+    }
+
+    const serialized = `{${parts.join(',')}}`;
+    storage.setItem(STORAGE_KEY, serialized);
+    checkpointStoreCache.set(storage, {
+      raw: serialized,
+      entries: nextEntries,
+      serializedByKey: nextSerializedByKey
+    });
     return true;
   } catch { return false; }
 }
