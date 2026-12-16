@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { ArrowDownUp, Bot, Check, ChevronDown, ChevronUp, ExternalLink, GitCommitHorizontal, MessageSquare } from 'lucide-react';
 
 import { ReviewCommentBody } from '@renderer/components/review/ReviewCommentBody';
@@ -69,7 +69,7 @@ export function PullRequestConversationControls({ discussionCount, commits, appr
 }
 
 /** Conversation: the description first, then the composer and the timeline. */
-export function PullRequestConversationTab({ detail, timeline, preferences, commentRequest, onOpenImage, onOpenCommit, onPosted }: {
+export const PullRequestConversationTab = memo(function PullRequestConversationTab({ detail, timeline, preferences, commentRequest, onOpenImage, onOpenCommit, onPosted }: {
   detail: GitHubPullRequestDetail;
   timeline: readonly PullRequestTimelineEntry[];
   preferences: ActivityPreferences;
@@ -90,9 +90,13 @@ export function PullRequestConversationTab({ detail, timeline, preferences, comm
     setDroppedRequest(commentRequest);
   }
   const keepCommentId = commentRequest !== droppedRequest ? commentRequest?.commentId : undefined;
-  const items = groupPullRequestActivity(
-    preferences.order === 'newest' ? [...timeline].reverse() : [...timeline],
-    { hideBots: preferences.hideBots, keepCommentId }
+  const items = useMemo(
+    () =>
+      groupPullRequestActivity(
+        preferences.order === 'newest' ? [...timeline].reverse() : [...timeline],
+        { hideBots: preferences.hideBots, keepCommentId }
+      ),
+    [keepCommentId, preferences.hideBots, preferences.order, timeline]
   );
 
   // Overview's issue rows open a comment here: scroll to it and flash it once.
@@ -156,7 +160,7 @@ export function PullRequestConversationTab({ detail, timeline, preferences, comm
       </div>
     </div>
   );
-}
+});
 
 // Taller than this, the description folds behind "Show full description" so the discussion stays near.
 const DESCRIPTION_CLAMP_PX = 480;

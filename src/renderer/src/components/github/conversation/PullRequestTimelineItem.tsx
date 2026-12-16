@@ -221,11 +221,13 @@ function ReviewTimelineThreadMessage({
   );
 }
 
+const discussionDateFormatter = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'short'
+});
+
 export function formatDiscussionDate(value: string): string {
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short'
-  }).format(new Date(value));
+  return discussionDateFormatter.format(new Date(value));
 }
 
 function reviewTimelineAction(state: string): string {

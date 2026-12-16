@@ -50,19 +50,12 @@ import { MachineFileDiffView, MachineWipPanel, type MachineFileSelection } from 
 import { machineFileGroups } from '@renderer/components/machines/machineFiles';
 import type { DiffStyle, WipDiffScope } from '@renderer/components/commit/fileDetailUtils';
 import type { ReviewViewState } from '@renderer/components/review/reviewViewState';
-import { DashboardView } from '@renderer/components/dashboard/DashboardView';
 import { applyDiffSyntaxTheme } from '@renderer/components/diff/diffTheme';
 import { GraphView } from '@renderer/components/graph/GraphView';
 import { branchNameFromRemoteRef } from '@renderer/lib/gitRefs';
 import { suggestNextTagName } from '@renderer/lib/tagSuggestion';
-import { PullRequestInboxView } from '@renderer/components/github/PullRequestInboxView';
-import { PullRequestWorkspace } from '@renderer/components/github/workspace/PullRequestWorkspace';
 import { confirmPullRequestLeave, requestPullRequestLeave } from '@renderer/components/github/workspace/pullRequestLeaveGuard';
-import { WorkflowRunView } from '@renderer/components/github/WorkflowRunView';
-import {
-  RepositoryInspectorDialog,
-  type RepositoryInspectorMode
-} from '@renderer/components/inspection/RepositoryInspectorDialog';
+import type { RepositoryInspectorMode } from '@renderer/components/inspection/RepositoryInspectorDialog';
 import { CommandDialog, type CommandDialogConfig, type CommandDialogValues } from '@renderer/components/operations/CommandDialog';
 import { buildRepositoryRepairPrompt, isRepositoryCorruptionError } from '@renderer/lib/repositoryRepair';
 import { ipcErrorMessage } from '@renderer/lib/ipcErrors';
@@ -76,10 +69,7 @@ import {
 } from '@renderer/components/operations/operationProgress';
 import { PushRejectedBanner } from '@renderer/components/operations/PushRejectedBanner';
 import { QuickJumpDialog, type PaletteAction } from '@renderer/components/operations/QuickJumpDialog';
-import { RepositoryMaintenanceDialog } from '@renderer/components/maintenance/RepositoryMaintenanceDialog';
 import { StashDialog } from '@renderer/components/operations/StashDialog';
-import { InteractiveRebaseDialog } from '@renderer/components/rebase/InteractiveRebaseDialog';
-import { SettingsPanel } from '@renderer/components/settings/SettingsPanel';
 import { Sidebar } from '@renderer/components/sidebar/Sidebar';
 import { StartPage } from '@renderer/components/start/StartPage';
 import { StatusBar } from '@renderer/components/statusbar/StatusBar';
@@ -237,6 +227,38 @@ const ConflictResolver = lazy(async () => {
 const ReviewView = lazy(async () => {
   const module = await import('@renderer/components/review/ReviewView');
   return { default: module.ReviewView };
+});
+const DashboardView = lazy(async () => {
+  const module = await import('@renderer/components/dashboard/DashboardView');
+  return { default: module.DashboardView };
+});
+const WorkflowRunView = lazy(async () => {
+  const module = await import('@renderer/components/github/WorkflowRunView');
+  return { default: module.WorkflowRunView };
+});
+const PullRequestInboxView = lazy(async () => {
+  const module = await import('@renderer/components/github/PullRequestInboxView');
+  return { default: module.PullRequestInboxView };
+});
+const PullRequestWorkspace = lazy(async () => {
+  const module = await import('@renderer/components/github/workspace/PullRequestWorkspace');
+  return { default: module.PullRequestWorkspace };
+});
+const InteractiveRebaseDialog = lazy(async () => {
+  const module = await import('@renderer/components/rebase/InteractiveRebaseDialog');
+  return { default: module.InteractiveRebaseDialog };
+});
+const RepositoryInspectorDialog = lazy(async () => {
+  const module = await import('@renderer/components/inspection/RepositoryInspectorDialog');
+  return { default: module.RepositoryInspectorDialog };
+});
+const RepositoryMaintenanceDialog = lazy(async () => {
+  const module = await import('@renderer/components/maintenance/RepositoryMaintenanceDialog');
+  return { default: module.RepositoryMaintenanceDialog };
+});
+const SettingsPanel = lazy(async () => {
+  const module = await import('@renderer/components/settings/SettingsPanel');
+  return { default: module.SettingsPanel };
 });
 const ReviewBenchmarkExplorer = import.meta.env.DEV
   ? lazy(async () => {
@@ -770,11 +792,16 @@ export function WorkspaceShell(): ReactElement {
   const tagPushRemote =
     repositoryQuery.data?.remotes.find((remote) => remote.name === 'origin')?.name ??
     repositoryQuery.data?.remotes[0]?.name;
-  const suggestedTagName = suggestNextTagName(repositoryQuery.data?.refs.tags ?? []);
+  const repositoryTags = repositoryQuery.data?.refs.tags;
+  const suggestedTagName = useMemo(
+    () => suggestNextTagName(repositoryTags ?? []),
+    [repositoryTags]
+  );
   const selectedSha = activeTab?.selectedCommit;
-  const visibleSelectedSha = selectedSha && graphRows.some((row) => row.sha === selectedSha)
-    ? selectedSha
-    : undefined;
+  const visibleSelectedSha = useMemo(
+    () => (selectedSha && graphRows.some((row) => row.sha === selectedSha) ? selectedSha : undefined),
+    [graphRows, selectedSha]
+  );
   const conflictedPaths = useMemo(
     () => repositoryQuery.data?.conflictState.files.map((file) => file.path) ?? [],
     [repositoryQuery.data?.conflictState.files]
@@ -3837,7 +3864,8 @@ export function WorkspaceShell(): ReactElement {
     void runRepositoryOperation(undoEntry.label, (repoPath) => window.api.undoOperation(repoPath, undoEntry.id));
   }
 
-  const paletteActions: PaletteAction[] = [
+  const paletteActions: PaletteAction[] = isQuickJumpOpen
+    ? [
     {
       id: 'fetch',
       label: 'Fetch all remotes',
@@ -4079,7 +4107,7 @@ export function WorkspaceShell(): ReactElement {
       disabledReason: !activeTab ? 'Open a repository first' : isOperationBusy ? 'A Git operation is running' : undefined,
       onSelect: () => handleOpenRepositoryInApplication(application)
     }))
-  ];
+  ] : [];
 
   return (
     <main
@@ -4229,28 +4257,32 @@ export function WorkspaceShell(): ReactElement {
 
       <section className="flex min-h-0 flex-1">
         {gitHubWorkspaceView?.kind === 'dashboard' ? (
-          <DashboardView
-            profile={activeGitHubProfile}
-            requestedDashboardId={gitHubWorkspaceView.dashboardId}
-            actionAlerts={dashboardActionAlertsQuery.data?.alerts ?? []}
-            onMarkActionAlertsRead={handleMarkDashboardActionAlertsRead}
-            onSelectDashboard={handleSelectDashboard}
-            onOpenWorkflowRun={handleOpenWorkflowRun}
-            onOpenProfileSettings={handleOpenProfileSettings}
-            onClose={handleClosePullRequestWorkspace}
-            resolveRepositoryPath={resolveDashboardRepositoryPath}
-            chooseRepositoryPathForCodex={chooseDashboardRepositoryPathForCodex}
-          />
+          <Suspense fallback={null}>
+            <DashboardView
+              profile={activeGitHubProfile}
+              requestedDashboardId={gitHubWorkspaceView.dashboardId}
+              actionAlerts={dashboardActionAlertsQuery.data?.alerts ?? []}
+              onMarkActionAlertsRead={handleMarkDashboardActionAlertsRead}
+              onSelectDashboard={handleSelectDashboard}
+              onOpenWorkflowRun={handleOpenWorkflowRun}
+              onOpenProfileSettings={handleOpenProfileSettings}
+              onClose={handleClosePullRequestWorkspace}
+              resolveRepositoryPath={resolveDashboardRepositoryPath}
+              chooseRepositoryPathForCodex={chooseDashboardRepositoryPathForCodex}
+            />
+          </Suspense>
         ) : gitHubWorkspaceView?.kind === 'workflow-run' ? (
-          <WorkflowRunView
-            profileId={gitHubWorkspaceView.profileId}
-            owner={gitHubWorkspaceView.owner}
-            repository={gitHubWorkspaceView.repository}
-            run={gitHubWorkspaceView.run}
-            onBack={() => openDashboardSurface(gitHubWorkspaceView.dashboardId)}
-          />
+          <Suspense fallback={null}>
+            <WorkflowRunView
+              profileId={gitHubWorkspaceView.profileId}
+              owner={gitHubWorkspaceView.owner}
+              repository={gitHubWorkspaceView.repository}
+              run={gitHubWorkspaceView.run}
+              onBack={() => openDashboardSurface(gitHubWorkspaceView.dashboardId)}
+            />
+          </Suspense>
         ) : gitHubWorkspaceView ? (
-          <>
+          <Suspense fallback={null}>
             {gitHubWorkspaceView.kind === 'review' ? (
               <PullRequestWorkspace
                 key={gitHubWorkspaceView.pullRequest.profileId}
@@ -4292,7 +4324,7 @@ export function WorkspaceShell(): ReactElement {
                 }
               />
             )}
-          </>
+          </Suspense>
         ) : isStartTabActive ? (
           <StartPage
             isLoading={isLoading}
@@ -4317,15 +4349,17 @@ export function WorkspaceShell(): ReactElement {
               onClose={() => handleCloseTab(activeTab.id)}
             />
           ) : interactiveRebaseDialog ? (
-            <InteractiveRebaseDialog
-              plan={interactiveRebaseDialog.plan}
-              initialSquashShas={interactiveRebaseDialog.initialSquashShas}
-              isLoading={interactiveRebaseDialog.isLoading}
-              isRunning={interactiveRebaseDialog.isRunning}
-              errorMessage={interactiveRebaseDialog.errorMessage}
-              onClose={() => setInteractiveRebaseDialog(undefined)}
-              onRun={handleRunInteractiveRebase}
-            />
+            <Suspense fallback={null}>
+              <InteractiveRebaseDialog
+                plan={interactiveRebaseDialog.plan}
+                initialSquashShas={interactiveRebaseDialog.initialSquashShas}
+                isLoading={interactiveRebaseDialog.isLoading}
+                isRunning={interactiveRebaseDialog.isRunning}
+                errorMessage={interactiveRebaseDialog.errorMessage}
+                onClose={() => setInteractiveRebaseDialog(undefined)}
+                onRun={handleRunInteractiveRebase}
+              />
+            </Suspense>
           ) : (
             <>
               <Sidebar
@@ -4701,49 +4735,55 @@ export function WorkspaceShell(): ReactElement {
         />
       ) : null}
       {repositoryInspector && repositoryInspector.repoPath === activeTab?.path ? (
-        <RepositoryInspectorDialog
-          repoPath={repositoryInspector.repoPath}
-          initialMode={repositoryInspector.mode}
-          initialPath={repositoryInspector.path}
-          refs={repositoryQuery.data?.refs}
-          onSelectCommit={(sha) => {
-            handleSelectRow(sha);
-            setRepositoryInspector(undefined);
-          }}
-          onClose={() => setRepositoryInspector(undefined)}
-        />
+        <Suspense fallback={null}>
+          <RepositoryInspectorDialog
+            repoPath={repositoryInspector.repoPath}
+            initialMode={repositoryInspector.mode}
+            initialPath={repositoryInspector.path}
+            refs={repositoryQuery.data?.refs}
+            onSelectCommit={(sha) => {
+              handleSelectRow(sha);
+              setRepositoryInspector(undefined);
+            }}
+            onClose={() => setRepositoryInspector(undefined)}
+          />
+        </Suspense>
       ) : null}
       {repositoryMaintenance ? (
-        <RepositoryMaintenanceDialog
-          repoPath={repositoryMaintenance.repoPath}
-          repoName={repositoryMaintenance.repoName}
-          refs={repositoryQuery.data?.repoPath === repositoryMaintenance.repoPath ? repositoryQuery.data.refs : undefined}
-          isRepositoryBusy={Boolean(
-            activeRepositoryOperations[repositoryMaintenance.repoPath] &&
-              !activeRepositoryOperations[repositoryMaintenance.repoPath]?.background
-          )}
-          runOperation={(label, action) =>
-            runRepositoryOperation(label, action, { repoPath: repositoryMaintenance.repoPath })
-          }
-          onClose={() => setRepositoryMaintenance(undefined)}
-        />
+        <Suspense fallback={null}>
+          <RepositoryMaintenanceDialog
+            repoPath={repositoryMaintenance.repoPath}
+            repoName={repositoryMaintenance.repoName}
+            refs={repositoryQuery.data?.repoPath === repositoryMaintenance.repoPath ? repositoryQuery.data.refs : undefined}
+            isRepositoryBusy={Boolean(
+              activeRepositoryOperations[repositoryMaintenance.repoPath] &&
+                !activeRepositoryOperations[repositoryMaintenance.repoPath]?.background
+            )}
+            runOperation={(label, action) =>
+              runRepositoryOperation(label, action, { repoPath: repositoryMaintenance.repoPath })
+            }
+            onClose={() => setRepositoryMaintenance(undefined)}
+          />
+        </Suspense>
       ) : null}
       {isSettingsOpen ? (
-        <SettingsPanel
-          settings={settings}
-          isSaving={isSettingsSaving}
-          errorMessage={settingsErrorMessage}
-          codexSkillState={codexSkillState}
-          isCodexSkillBusy={isCodexSkillBusy}
-          codexSkillErrorMessage={codexSkillErrorMessage}
-          onClose={() => setIsSettingsOpen(false)}
-          onSave={handleSaveSettings}
-          onInstallCodexSkill={handleInstallCodexSkill}
-          onRemoveCodexSkill={handleRemoveCodexSkill}
-          profileState={workspaceProfileState}
-          onSaveProfile={handleSaveProfile}
-          initialSection={settingsSection}
-        />
+        <Suspense fallback={null}>
+          <SettingsPanel
+            settings={settings}
+            isSaving={isSettingsSaving}
+            errorMessage={settingsErrorMessage}
+            codexSkillState={codexSkillState}
+            isCodexSkillBusy={isCodexSkillBusy}
+            codexSkillErrorMessage={codexSkillErrorMessage}
+            onClose={() => setIsSettingsOpen(false)}
+            onSave={handleSaveSettings}
+            onInstallCodexSkill={handleInstallCodexSkill}
+            onRemoveCodexSkill={handleRemoveCodexSkill}
+            profileState={workspaceProfileState}
+            onSaveProfile={handleSaveProfile}
+            initialSection={settingsSection}
+          />
+        </Suspense>
       ) : null}
       {commandDialog ? <CommandDialog key={commandDialog.id} dialog={commandDialog} onClose={() => setCommandDialog(undefined)} /> : null}
       {visibleStashDialog ? (

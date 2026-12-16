@@ -170,6 +170,25 @@ export function PullRequestInboxView({
   const hasActiveFilters = Boolean(search) || scope !== 'all' || repository !== 'all' || updatedRange !== 'all';
   // Status categories are not listed here: the results are already grouped by them, and each
   // group heading offers "Show only" to narrow to that category.
+  const repositoryCounts = new Map<string, number>();
+  for (const pr of filteredPullRequests) {
+    const fullName = `${pr.owner}/${pr.repository}`;
+    repositoryCounts.set(fullName, (repositoryCounts.get(fullName) ?? 0) + 1);
+  }
+  const scopeCounts = new Map<InboxScope, number>([
+    ['all', repositoryPullRequests.length],
+    ['review-requests', 0],
+    ['authored', 0]
+  ]);
+  const viewerLogin = inbox?.viewerLogin ?? profile?.githubLogin;
+  for (const pr of repositoryPullRequests) {
+    if (pr.category === 'needs-your-review' || pr.category === 'needs-team-review') {
+      scopeCounts.set('review-requests', (scopeCounts.get('review-requests') ?? 0) + 1);
+    }
+    if (pr.author === viewerLogin) {
+      scopeCounts.set('authored', (scopeCounts.get('authored') ?? 0) + 1);
+    }
+  }
   const scopes: Array<{ id: InboxScope; label: string }> = [
     { id: 'all', label: 'All pull requests' },
     { id: 'review-requests', label: 'Review requests' },
@@ -263,7 +282,7 @@ export function PullRequestInboxView({
               onClick={() => setScope(item.id)}
             >
               <span>{item.label}</span>
-              <span>{repositoryPullRequests.filter((pr) => matchesScope(pr, item.id)).length}</span>
+              <span>{scopeCounts.get(item.id) ?? 0}</span>
             </button>
           ))}
           {repositories.length > 0 ? <h2>Repositories</h2> : null}
@@ -278,12 +297,7 @@ export function PullRequestInboxView({
               onClick={() => setRepository(repository === name ? 'all' : name)}
             >
               <span>{name}</span>
-              <span>
-                {
-                  filteredPullRequests.filter((pr) => `${pr.owner}/${pr.repository}` === name)
-                    .length
-                }
-              </span>
+              <span>{repositoryCounts.get(name) ?? 0}</span>
             </button>
           ))}
         </nav>
@@ -661,20 +675,21 @@ function filterPullRequests(
   );
 }
 
+const inboxRelativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+
 function formatRelativeTime(value: string): string {
   const differenceMinutes = Math.round((Date.parse(value) - Date.now()) / 60_000);
-  const formatter = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
 
   if (Math.abs(differenceMinutes) < 60) {
-    return formatter.format(differenceMinutes, 'minute');
+    return inboxRelativeTimeFormatter.format(differenceMinutes, 'minute');
   }
 
   const differenceHours = Math.round(differenceMinutes / 60);
   if (Math.abs(differenceHours) < 24) {
-    return formatter.format(differenceHours, 'hour');
+    return inboxRelativeTimeFormatter.format(differenceHours, 'hour');
   }
 
-  return formatter.format(Math.round(differenceHours / 24), 'day');
+  return inboxRelativeTimeFormatter.format(Math.round(differenceHours / 24), 'day');
 }
 
 function normalizeUpdatedRange(value: string): UpdatedRange {

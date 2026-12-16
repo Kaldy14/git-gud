@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import { memo, useMemo, type ReactElement } from 'react';
 
 import { PullRequestMeta } from '../PullRequestDetailTabs';
 import { useBugFinder } from '../useBugFinder';
@@ -32,10 +32,13 @@ export type PullRequestOverviewTabProps = {
  * Overview: a decision page. Can this merge, what does it change and how risky is it, what is
  * still open, and which behaviour changes. Tour text is labelled as such and never posed as a GitHub fact.
  */
-export function PullRequestOverviewTab(props: PullRequestOverviewTabProps): ReactElement {
+export const PullRequestOverviewTab = memo(function PullRequestOverviewTab(props: PullRequestOverviewTabProps): ReactElement {
   const { detail, tour, onOpenConversation, onNotice } = props;
   // Issues lead only while something is open: an unresolved thread, or a local finding not yet dealt with.
-  const { threads, resolutionKnown } = pullRequestReviewThreads(detail.reviewComments);
+  const { threads, resolutionKnown } = useMemo(
+    () => pullRequestReviewThreads(detail.reviewComments),
+    [detail.reviewComments]
+  );
   const { state: bugScan } = useBugFinder(detail);
   const hasOpenFinding = bugScan?.findings.some((finding) => finding.status === 'open' && !finding.publication && finding.headSha === bugScan.headSha) ?? false;
   const issuesAreQuiet = !hasOpenFinding && (resolutionKnown ? threads.every((thread) => thread.isResolved) : threads.length === 0);
@@ -67,4 +70,4 @@ export function PullRequestOverviewTab(props: PullRequestOverviewTabProps): Reac
       {issuesAreQuiet ? null : behavior}
     </div>
   );
-}
+});

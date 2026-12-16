@@ -168,12 +168,21 @@ export function CommitDetailPanel({
   const commitQuery = useCommitDetail(repoPath, row && !isWip && !isCommitSelection ? row.sha : undefined);
   const commitSelectionQuery = useCommitSelectionDetail(repoPath, isCommitSelection ? selectedShas : []);
   const wipQuery = useWipDetail(repoPath, Boolean(row && isWip));
-  const headCommitQuery = useCommitDetail(repoPath, row && isWip ? row.parentShas[0] : undefined);
+  const headCommitQuery = useCommitDetail(repoPath, row && isWip && amend ? row.parentShas[0] : undefined);
+  const shouldPrefillAmendMessageRef = useRef(false);
   const detailQuery = isWip ? wipQuery : isCommitSelection ? commitSelectionQuery : commitQuery;
   const detail = detailQuery.data;
   const detailError = detailQuery.error;
   const isDetailLoading = detailQuery.isLoading;
-  const files = detail?.files ?? [];
+  const files = useMemo(() => detail?.files ?? [], [detail?.files]);
+  const counts = useMemo(() => countByStatus(files), [files]);
+
+  useEffect(() => {
+    if (shouldPrefillAmendMessageRef.current && amend && !commitMessage && headCommitQuery.data?.message) {
+      shouldPrefillAmendMessageRef.current = false;
+      setCommitMessageState({ repoPath, value: headCommitQuery.data.message });
+    }
+  }, [amend, commitMessage, headCommitQuery.data?.message, repoPath]);
   const selectedFileDetail = findFile(files, selectedFile);
   const stageFileMutation = useMutation({
     mutationKey: ['repository-mutation', repoPath],
@@ -400,7 +409,6 @@ export function CommitDetailPanel({
     );
   }
 
-  const counts = countByStatus(files);
   const activeMutation =
     stageFileMutation.isPending ||
     unstageFileMutation.isPending ||
@@ -529,8 +537,15 @@ export function CommitDetailPanel({
         onChangeAmend={(value) => {
           setAmend(value);
 
-          if (value && !commitMessage && headCommitQuery.data?.message) {
-            setCommitMessage(headCommitQuery.data.message);
+          if (value && !commitMessage) {
+            if (headCommitQuery.data?.message) {
+              shouldPrefillAmendMessageRef.current = false;
+              setCommitMessage(headCommitQuery.data.message);
+            } else {
+              shouldPrefillAmendMessageRef.current = true;
+            }
+          } else if (!value) {
+            shouldPrefillAmendMessageRef.current = false;
           }
         }}
         onCommit={() => commitMutation.mutate()}

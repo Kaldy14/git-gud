@@ -4,6 +4,7 @@ const RECENT_TAG_LIMIT = 10;
 const MIN_PATTERN_LENGTH = 2;
 const NUMBER_PART = /^\d+$/;
 const MONTHLY_RELEASE_TAG = /^v(\d{4})\.(\d{1,2})\.(\d+)$/;
+const TAG_NAME_COLLATOR = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 
 type ParsedTagName = {
   name: string;
@@ -23,7 +24,7 @@ export function suggestNextTagName(
   now: Date = new Date()
 ): string | undefined {
   const parsedTags = [...tags]
-    .sort((left, right) => right.name.localeCompare(left.name, 'en', { numeric: true, sensitivity: 'base' }))
+    .sort((left, right) => TAG_NAME_COLLATOR.compare(right.name, left.name))
     .map((tag) => parseTagName(tag.name))
     .filter((tag): tag is ParsedTagName => tag !== undefined);
   const familySizes = new Map<string, number>();

@@ -305,7 +305,7 @@ export function GraphView({
   const [graphContainerWidth, setGraphContainerWidth] = useState<number>();
   const [resizingColumn, setResizingColumn] = useState<ResizableGraphColumn>();
   const [graphScrollLeft, setGraphScrollLeft] = useState(0);
-  const [firstVisibleRowIndex, setFirstVisibleRowIndex] = useState(0);
+  const [scrolledDateMarker, setScrolledDateMarker] = useState<string | undefined>(undefined);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSearchSha, setActiveSearchSha] = useState<string>();
   const visibleColumns = useMemo(
@@ -333,7 +333,7 @@ export function GraphView({
   );
   const refCellWidth = columnWidths.refs;
   const gridTemplateColumns = graphGridTemplate(refCellWidth, graphWidth, visibleColumns);
-  const currentDateMarker = dateMarkersByRow[firstVisibleRowIndex];
+  const currentDateMarker = scrolledDateMarker ?? dateMarkersByRow[0];
   const commitSearchIndex = useMemo(
     () => (isSearchOpen ? buildCommitSearchIndex(rows) : []),
     [isSearchOpen, rows]
@@ -384,6 +384,10 @@ export function GraphView({
   );
 
   useEffect(() => {
+    if (bulkSelectedShas.length === 0) {
+      return;
+    }
+
     const selectableShas = new Set(
       rows
         .filter((row) => row.node.kind !== 'wip' && row.node.kind !== 'stash')
@@ -415,7 +419,7 @@ export function GraphView({
     }
 
     scrollRef.current?.scrollTo({ top: 0 });
-    setFirstVisibleRowIndex(0);
+    setScrolledDateMarker(undefined);
   }, [scrollToTopSignal]);
 
   useEffect(() => {
@@ -731,7 +735,9 @@ export function GraphView({
   }
 
   function handleListScroll(event: ReactUIEvent<HTMLDivElement>): void {
-    setFirstVisibleRowIndex(Math.min(rows.length - 1, Math.max(0, Math.floor(event.currentTarget.scrollTop / ROW_HEIGHT))));
+    const rowIndex = Math.min(rows.length - 1, Math.max(0, Math.floor(event.currentTarget.scrollTop / ROW_HEIGHT)));
+    const nextDateMarker = dateMarkersByRow[rowIndex];
+    setScrolledDateMarker((previous) => (previous === nextDateMarker ? previous : nextDateMarker));
     loadMoreNearBottom(event.currentTarget);
   }
 
@@ -1682,21 +1688,23 @@ function RefChipStack({
           </span>
         ) : null}
       </div>
-      <div className="ref-stack-expanded">
-        {displayRefs.map((chip) => (
-          <RefChipView
-            key={`${chip.kind}:${chip.label}:${chip.machine?.id ?? ''}`}
-            chip={chip}
-            linkedWorktreeBranches={linkedWorktreeBranches}
-            color={color}
-            currentColor={currentColor}
-            pendingRef={pendingRef}
-            onRefClick={onRefClick}
-            onBranchContextMenu={onBranchContextMenu}
-            onTagContextMenu={onTagContextMenu}
-          />
-        ))}
-      </div>
+      {hasOverflowRefs ? (
+        <div className="ref-stack-expanded">
+          {displayRefs.map((chip) => (
+            <RefChipView
+              key={`${chip.kind}:${chip.label}:${chip.machine?.id ?? ''}`}
+              chip={chip}
+              linkedWorktreeBranches={linkedWorktreeBranches}
+              color={color}
+              currentColor={currentColor}
+              pendingRef={pendingRef}
+              onRefClick={onRefClick}
+              onBranchContextMenu={onBranchContextMenu}
+              onTagContextMenu={onTagContextMenu}
+            />
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }

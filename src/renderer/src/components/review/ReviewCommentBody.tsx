@@ -4,13 +4,22 @@ import { MermaidDiagram } from './MermaidDiagram';
 import { EvidenceFileLink } from './EvidenceFileLink';
 import { parseCodeReference, type CodeReference } from '@shared/codeReference';
 import type { ComponentProps, ReactElement } from 'react';
-import { createContext, useContext, useState } from 'react';
-import ReactMarkdown, { defaultUrlTransform, type ExtraProps } from 'react-markdown';
+import { createContext, memo, useContext, useMemo, useState } from 'react';
+import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type UrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkGithubAlerts } from './remarkGithubAlerts';
 
 import type { ReviewImageGallerySelection } from './ReviewImageGalleryDialog';
 import { getReviewImages, resolveReviewImageMarkdown } from './reviewImages';
+
+const REMARK_PLUGINS = [remarkGfm, remarkGithubAlerts];
+const EMPTY_IMAGE_URLS: Record<string, string> = {};
+const DATA_IMAGE_URL_PATTERN = /^data:image\/(?:png|jpeg|gif|webp|avif);base64,[A-Za-z0-9+/]+={0,2}$/u;
+
+const transformCommentUrl: UrlTransform = (url, key, node) =>
+  node.tagName === 'img' && key === 'src' && DATA_IMAGE_URL_PATTERN.test(url)
+    ? url
+    : defaultUrlTransform(url);
 
 type ReviewImagePreviewContextValue = {
   aiMessageTheme?: DiffSyntaxTheme;
@@ -24,10 +33,10 @@ const ReviewImagePreviewContext = createContext<ReviewImagePreviewContextValue>(
   images: []
 });
 
-export function ReviewCommentBody({
+export const ReviewCommentBody = memo(function ReviewCommentBody({
   body,
   compact = false,
-  imageUrls = {},
+  imageUrls = EMPTY_IMAGE_URLS,
   imageLoading = 'lazy',
   onOpenImage,
   onOpenFile,
@@ -47,50 +56,57 @@ export function ReviewCommentBody({
   imageLoading?: 'eager' | 'lazy';
   onOpenImage?: (selection: ReviewImageGallerySelection) => void;
 }): ReactElement {
-  const withoutMetadata = body
-    .replace(/<!--[\s\S]*?-->/gu, '')
-    .replace(/<details>[\s\S]*?<\/details>/gu, '')
-    .trim();
-  const visibleBody = withoutMetadata || body.trim();
-  const resolveReference = (reference: CodeReference | undefined) =>
-    reference && resolveCodeReference ? resolveCodeReference(reference) : reference;
-  const renderedBody = resolveReviewImageMarkdown(visibleBody, imageUrls);
-  const images = getReviewImages(renderedBody);
+  const renderedBody = useMemo(() => {
+    const withoutMetadata = body
+      .replace(/<!--[\s\S]*?-->/gu, '')
+      .replace(/<details>[\s\S]*?<\/details>/gu, '')
+      .trim();
+    const visibleBody = withoutMetadata || body.trim();
+    return resolveReviewImageMarkdown(visibleBody, imageUrls);
+  }, [body, imageUrls]);
+
+  const images = useMemo(() => getReviewImages(renderedBody), [renderedBody]);
+  const previewContext = useMemo<ReviewImagePreviewContextValue>(
+    () => ({ imageLoading, images, onOpenImage, aiMessageTheme }),
+    [imageLoading, images, onOpenImage, aiMessageTheme]
+  );
+
+  const components = useMemo<Components>(() => {
+    const resolveReference = (reference: CodeReference | undefined) =>
+      reference && resolveCodeReference ? resolveCodeReference(reference) : reference;
+
+    return {
+      a: ({ children, href }) => {
+        const reference = onOpenFile && href ? resolveReference(parseCodeReference(href)) : undefined;
+        if (reference && onOpenFile) return <EvidenceFileLink reference={reference} target={fileLinkTarget} onOpen={onOpenFile} />;
+        return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+      },
+      code: ({ children, className }) => {
+        const reference = onOpenFile && !className && typeof children === 'string' ? resolveReference(parseCodeReference(children)) : undefined;
+        if (reference && onOpenFile) return <EvidenceFileLink reference={reference} target={fileLinkTarget} onOpen={onOpenFile} />;
+        return <code className={className}>{children}</code>;
+      },
+      pre: MarkdownPre,
+      table: ({ children }) => aiMessageTheme ? <div className="ai-message-table"><table>{children}</table></div> : <table>{children}</table>,
+      img: MarkdownImage
+    };
+  }, [aiMessageTheme, fileLinkTarget, onOpenFile, resolveCodeReference]);
 
   return (
-    <ReviewImagePreviewContext.Provider value={{ imageLoading, images, onOpenImage, aiMessageTheme }}>
+    <ReviewImagePreviewContext.Provider value={previewContext}>
       <div className={`review-line-comment-body${aiMessageTheme ? ' ai-message-body' : ''}`} data-compact={compact}>
         <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkGithubAlerts]}
-          urlTransform={(url, key, node) =>
-            node.tagName === 'img' && key === 'src' &&
-            /^data:image\/(?:png|jpeg|gif|webp|avif);base64,[A-Za-z0-9+/]+={0,2}$/u.test(url)
-              ? url
-              : defaultUrlTransform(url)
-          }
+          remarkPlugins={REMARK_PLUGINS}
+          urlTransform={transformCommentUrl}
           skipHtml
-          components={{
-            a: ({ children, href }) => {
-              const reference = onOpenFile && href ? resolveReference(parseCodeReference(href)) : undefined;
-              if (reference && onOpenFile) return <EvidenceFileLink reference={reference} target={fileLinkTarget} onOpen={onOpenFile} />;
-              return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
-            },
-            code: ({ children, className }) => {
-              const reference = onOpenFile && !className && typeof children === 'string' ? resolveReference(parseCodeReference(children)) : undefined;
-              if (reference && onOpenFile) return <EvidenceFileLink reference={reference} target={fileLinkTarget} onOpen={onOpenFile} />;
-              return <code className={className}>{children}</code>;
-            },
-            pre: MarkdownPre,
-            table: ({ children }) => aiMessageTheme ? <div className="ai-message-table"><table>{children}</table></div> : <table>{children}</table>,
-            img: MarkdownImage
-          }}
+          components={components}
         >
           {renderedBody}
         </ReactMarkdown>
       </div>
     </ReviewImagePreviewContext.Provider>
   );
-}
+});
 
 // Stable component identity preserves wrap/copy state when findings refresh.
 function MarkdownPre({ children, node }: ComponentProps<'pre'> & ExtraProps) {

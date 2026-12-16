@@ -30,6 +30,9 @@ export type ChangedFileTreeNode =
       path: string;
       children: ChangedFileTreeNode[];
       counts: FileStatusCounts;
+      hasUnstaged?: boolean;
+      hasStaged?: boolean;
+      hasConflicts?: boolean;
     }
   | {
       kind: 'file';
@@ -268,21 +271,32 @@ export function folderStagingActions(
   let canStage = false;
   let canUnstage = false;
   let hasConflicts = conflictedFolders?.has(node.path) ?? false;
-  const pending: ChangedFileTreeNode[] = [...node.children];
 
-  for (let child = pending.pop(); child; child = pending.pop()) {
-    if (child.kind === 'directory') {
-      pending.push(...child.children);
-      continue;
+  if (
+    node.hasUnstaged !== undefined &&
+    node.hasStaged !== undefined &&
+    node.hasConflicts !== undefined
+  ) {
+    canStage = node.hasUnstaged;
+    canUnstage = node.hasStaged;
+    hasConflicts ||= node.hasConflicts;
+  } else {
+    const pending: ChangedFileTreeNode[] = [...node.children];
+
+    for (let child = pending.pop(); child; child = pending.pop()) {
+      if (child.kind === 'directory') {
+        pending.push(...child.children);
+        continue;
+      }
+
+      if (child.file.conflicted) {
+        hasConflicts = true;
+        continue;
+      }
+
+      canStage ||= child.file.unstaged;
+      canUnstage ||= child.file.staged;
     }
-
-    if (child.file.conflicted) {
-      hasConflicts = true;
-      continue;
-    }
-
-    canStage ||= child.file.unstaged;
-    canUnstage ||= child.file.staged;
   }
 
   if (placement) {
@@ -372,6 +386,9 @@ type DirectoryBuilder = {
   path: string;
   children: Map<string, DirectoryBuilder | ChangedFileTreeNode & { kind: 'file' }>;
   counts: FileStatusCounts;
+  hasUnstaged: boolean;
+  hasStaged: boolean;
+  hasConflicts: boolean;
 };
 
 function createDirectoryBuilder(name: string, path: string): DirectoryBuilder {
@@ -380,15 +397,22 @@ function createDirectoryBuilder(name: string, path: string): DirectoryBuilder {
     name,
     path,
     children: new Map(),
-    counts: { modified: 0, added: 0, deleted: 0, renamed: 0, conflicted: 0 }
+    counts: { modified: 0, added: 0, deleted: 0, renamed: 0, conflicted: 0 },
+    hasUnstaged: false,
+    hasStaged: false,
+    hasConflicts: false
   };
 }
 
 function incrementTreeCounts(directory: DirectoryBuilder, file: GitFileChangeDetail): void {
   if (file.conflicted || file.status === 'conflicted') {
     directory.counts.conflicted += 1;
+    directory.hasConflicts = true;
     return;
   }
+
+  directory.hasUnstaged ||= file.unstaged;
+  directory.hasStaged ||= file.staged;
 
   if (file.status === 'renamed' || file.status === 'copied') {
     directory.counts.renamed += 1;
@@ -410,6 +434,9 @@ function finalizeDirectoryChildren(directory: DirectoryBuilder): ChangedFileTree
         name: node.name,
         path: node.path,
         counts: node.counts,
+        hasUnstaged: node.hasUnstaged,
+        hasStaged: node.hasStaged,
+        hasConflicts: node.hasConflicts,
         children: finalizeDirectoryChildren(node)
       };
     })

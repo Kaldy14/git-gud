@@ -36,19 +36,22 @@ export function InlineCodeText({ text }: { text: string }): ReactElement {
   );
 }
 
+const overviewRelativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+const overviewDateFormatter = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const overviewDateTimeFormatter = new Intl.DateTimeFormat();
+
 function formatRelativeTime(value: string, now = Date.now()): string {
   const minutes = Math.round((Date.parse(value) - now) / 60_000);
-  const format = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
-  if (Math.abs(minutes) < 60) return format.format(minutes, 'minute');
+  if (Math.abs(minutes) < 60) return overviewRelativeTimeFormatter.format(minutes, 'minute');
   const hours = Math.round(minutes / 60);
-  if (Math.abs(hours) < 24) return format.format(hours, 'hour');
+  if (Math.abs(hours) < 24) return overviewRelativeTimeFormatter.format(hours, 'hour');
   const days = Math.round(hours / 24);
-  if (Math.abs(days) < 30) return format.format(days, 'day');
-  return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  if (Math.abs(days) < 30) return overviewRelativeTimeFormatter.format(days, 'day');
+  return overviewDateFormatter.format(new Date(value));
 }
 
 export function RelativeTime({ value }: { value: string }): ReactElement {
-  return <time dateTime={value} title={new Date(value).toLocaleString()}>{formatRelativeTime(value)}</time>;
+  return <time dateTime={value} title={overviewDateTimeFormatter.format(new Date(value))}>{formatRelativeTime(value)}</time>;
 }
 
 /**
