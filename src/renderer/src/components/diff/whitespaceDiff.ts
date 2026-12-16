@@ -42,33 +42,65 @@ NonNullable<FileDiffOptions<LAnnotation>['onPostRender']> {
       return;
     }
 
+    // Single pass over all indexed rows builds both the split-line pairing and gutter/content lookup.
+    const rowsByKey = new Map<string, HTMLElement[]>();
     const additionsBySplitIndex = new Map<string, HTMLElement>();
-    const additionRows = root.querySelectorAll<HTMLElement>(
-      '[data-line][data-line-type="change-addition"][data-line-index]'
-    );
+    const deletionRows: HTMLElement[] = [];
 
-    for (const addition of additionRows) {
-      const splitIndex = getSplitLineIndex(addition);
+    for (const row of root.querySelectorAll<HTMLElement>('[data-line-type][data-line-index]')) {
+      const lineType = row.dataset.lineType;
+      const lineIndex = row.dataset.lineIndex;
+      if (!lineIndex || (lineType !== 'change-addition' && lineType !== 'change-deletion')) {
+        continue;
+      }
 
-      if (splitIndex) {
-        additionsBySplitIndex.set(splitIndex, addition);
+      const key = `${lineType}\0${lineIndex}`;
+      const bucket = rowsByKey.get(key);
+      if (bucket) {
+        bucket.push(row);
+      } else {
+        rowsByKey.set(key, [row]);
+      }
+
+      if (row.getAttribute('data-line') !== null) {
+        if (lineType === 'change-addition') {
+          const splitIndex = getSplitLineIndex(lineIndex);
+          if (splitIndex) {
+            additionsBySplitIndex.set(splitIndex, row);
+          }
+        } else {
+          deletionRows.push(row);
+        }
       }
     }
 
-    const deletionRows = root.querySelectorAll<HTMLElement>(
-      '[data-line][data-line-type="change-deletion"][data-line-index]'
-    );
-
-    for (const deletion of deletionRows) {
-      const splitIndex = getSplitLineIndex(deletion);
+    for (let i = 0; i < deletionRows.length; i += 1) {
+      const deletion = deletionRows[i]!;
+      const deletionIndex = deletion.dataset.lineIndex;
+      const splitIndex = deletionIndex ? getSplitLineIndex(deletionIndex) : undefined;
       const addition = splitIndex ? additionsBySplitIndex.get(splitIndex) : undefined;
 
       if (!addition || !isWhitespaceOnlyLineChange(deletion.textContent ?? '', addition.textContent ?? '')) {
         continue;
       }
 
-      markRenderedRow(root, deletion, 'deletion');
-      markRenderedRow(root, addition, 'addition');
+      const additionIndex = addition.dataset.lineIndex;
+      if (deletionIndex) {
+        const delBucket = rowsByKey.get(`change-deletion\0${deletionIndex}`);
+        if (delBucket) {
+          for (let j = 0; j < delBucket.length; j += 1) {
+            delBucket[j]!.setAttribute(WHITESPACE_ONLY_ATTRIBUTE, 'deletion');
+          }
+        }
+      }
+      if (additionIndex) {
+        const addBucket = rowsByKey.get(`change-addition\0${additionIndex}`);
+        if (addBucket) {
+          for (let j = 0; j < addBucket.length; j += 1) {
+            addBucket[j]!.setAttribute(WHITESPACE_ONLY_ATTRIBUTE, 'addition');
+          }
+        }
+      }
     }
   };
 }
@@ -81,28 +113,7 @@ function removeWhitespace(value: string): string {
   return value.replace(/\s/gu, '');
 }
 
-function getSplitLineIndex(row: HTMLElement): string | undefined {
-  return row.dataset.lineIndex?.split(',').at(-1);
-}
-
-function markRenderedRow(
-  root: ShadowRoot,
-  contentRow: HTMLElement,
-  kind: 'addition' | 'deletion'
-): void {
-  const lineIndex = contentRow.dataset.lineIndex;
-
-  if (!lineIndex) {
-    return;
-  }
-
-  const lineType = `change-${kind}`;
-
-  for (const row of root.querySelectorAll<HTMLElement>(
-    `[data-line-type="${lineType}"][data-line-index]`
-  )) {
-    if (row.dataset.lineIndex === lineIndex) {
-      row.setAttribute(WHITESPACE_ONLY_ATTRIBUTE, kind);
-    }
-  }
+function getSplitLineIndex(lineIndex: string): string | undefined {
+  const comma = lineIndex.lastIndexOf(',');
+  return comma === -1 ? lineIndex : lineIndex.slice(comma + 1);
 }

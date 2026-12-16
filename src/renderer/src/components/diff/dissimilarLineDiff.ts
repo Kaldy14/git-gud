@@ -13,6 +13,9 @@ export const DISSIMILAR_LINE_DIFF_CSS = `
   }
 `;
 
+const lcsRowA = new Uint16Array(MAX_TOKENS + 1);
+const lcsRowB = new Uint16Array(MAX_TOKENS + 1);
+
 /** Word-level similarity (0..1) of two lines: twice the longest common token run over both lengths. */
 export function lineSimilarity(before: string, after: string): number {
   const a = tokenize(before);
@@ -26,20 +29,81 @@ export function lineSimilarity(before: string, after: string): number {
     return 1;
   }
 
-  // Longest common subsequence over tokens, one row at a time.
-  let previous = new Array<number>(b.length + 1).fill(0);
+  return computeTokenSimilarity(a, b);
+}
 
-  for (const token of a) {
-    const current = new Array<number>(b.length + 1).fill(0);
-
-    for (let j = 0; j < b.length; j += 1) {
-      current[j + 1] = token === b[j] ? previous[j] + 1 : Math.max(previous[j + 1], current[j]);
-    }
-
-    previous = current;
+function computeTokenSimilarity(a: readonly string[], b: readonly string[]): number {
+  const aLen = a.length;
+  const bLen = b.length;
+  if (aLen === 0 || bLen === 0) {
+    return 0;
   }
 
-  return (2 * previous[b.length]) / (a.length + b.length);
+  // Longest common subsequence over tokens, reusing two static typed-array rows.
+  let previous = lcsRowA;
+  let current = lcsRowB;
+  previous.fill(0, 0, bLen + 1);
+
+  for (let i = 0; i < aLen; i += 1) {
+    const token = a[i]!;
+    current[0] = 0;
+
+    for (let j = 0; j < bLen; j += 1) {
+      if (token === b[j]) {
+        current[j + 1] = previous[j]! + 1;
+      } else {
+        const up = previous[j + 1]!;
+        const left = current[j]!;
+        current[j + 1] = up >= left ? up : left;
+      }
+    }
+
+    const swap = previous;
+    previous = current;
+    current = swap;
+  }
+
+  return (2 * previous[bLen]!) / (aLen + bLen);
+}
+
+/** Exact < MIN_SIMILARITY check with O(1) length-ratio and O(N) multiset-overlap early exits. */
+function isDissimilarPair(before: string, after: string): boolean {
+  const a = tokenize(before);
+  const b = tokenize(after);
+  const aLen = a.length;
+  const bLen = b.length;
+
+  if ((aLen === 0 && bLen === 0) || aLen > MAX_TOKENS || bLen > MAX_TOKENS) {
+    return false;
+  }
+
+  const totalLen = aLen + bLen;
+  // LCS <= min(aLen, bLen); reject immediately when even a full match of the shorter line falls below MIN_SIMILARITY.
+  if (2 * Math.min(aLen, bLen) < MIN_SIMILARITY * totalLen) {
+    return true;
+  }
+
+  // LCS <= multiset token intersection; reject in O(aLen + bLen) without running O(aLen * bLen) DP.
+  const counts = new Map<string, number>();
+  const [shorter, longer] = aLen <= bLen ? [a, b] : [b, a];
+  for (let i = 0; i < shorter.length; i += 1) {
+    const tok = shorter[i]!;
+    counts.set(tok, (counts.get(tok) ?? 0) + 1);
+  }
+  let multisetOverlap = 0;
+  for (let i = 0; i < longer.length; i += 1) {
+    const tok = longer[i]!;
+    const remaining = counts.get(tok);
+    if (remaining && remaining > 0) {
+      multisetOverlap += 1;
+      counts.set(tok, remaining - 1);
+    }
+  }
+  if (2 * multisetOverlap < MIN_SIMILARITY * totalLen) {
+    return true;
+  }
+
+  return computeTokenSimilarity(a, b) < MIN_SIMILARITY;
 }
 
 function tokenize(line: string): string[] {
@@ -63,41 +127,68 @@ NonNullable<FileDiffOptions<LAnnotation>['onPostRender']> {
       return;
     }
 
+    // Single pass indexes all change rows (both code and gutter) for O(1) marking.
+    const rowsByKey = new Map<string, HTMLElement[]>();
     const additions = new Map<string, HTMLElement>();
+    const deletions: HTMLElement[] = [];
 
-    for (const row of root.querySelectorAll<HTMLElement>('[data-line][data-line-type="change-addition"][data-line-index]')) {
-      const splitIndex = row.dataset.lineIndex?.split(',').at(-1);
+    for (const row of root.querySelectorAll<HTMLElement>('[data-line-type][data-line-index]')) {
+      const lineType = row.dataset.lineType;
+      const lineIndex = row.dataset.lineIndex;
+      if (!lineIndex || (lineType !== 'change-addition' && lineType !== 'change-deletion')) {
+        continue;
+      }
 
-      if (splitIndex) {
-        additions.set(splitIndex, row);
+      const key = `${lineType}\0${lineIndex}`;
+      const bucket = rowsByKey.get(key);
+      if (bucket) {
+        bucket.push(row);
+      } else {
+        rowsByKey.set(key, [row]);
+      }
+
+      if (row.getAttribute('data-line') !== null) {
+        if (lineType === 'change-addition') {
+          const comma = lineIndex.lastIndexOf(',');
+          const splitIndex = comma === -1 ? lineIndex : lineIndex.slice(comma + 1);
+          if (splitIndex) {
+            additions.set(splitIndex, row);
+          }
+        } else {
+          deletions.push(row);
+        }
       }
     }
 
-    for (const deletion of root.querySelectorAll<HTMLElement>('[data-line][data-line-type="change-deletion"][data-line-index]')) {
-      const splitIndex = deletion.dataset.lineIndex?.split(',').at(-1);
+    for (let i = 0; i < deletions.length; i += 1) {
+      const deletion = deletions[i]!;
+      const deletionIndex = deletion.dataset.lineIndex;
+      if (!deletionIndex) continue;
+      const comma = deletionIndex.lastIndexOf(',');
+      const splitIndex = comma === -1 ? deletionIndex : deletionIndex.slice(comma + 1);
       const addition = splitIndex ? additions.get(splitIndex) : undefined;
 
       if (!addition || !deletion.querySelector('[data-diff-span]')) {
         continue;
       }
 
-      if (lineSimilarity(deletion.textContent ?? '', addition.textContent ?? '') < MIN_SIMILARITY) {
-        markRows(root, deletion);
-        markRows(root, addition);
+      if (isDissimilarPair(deletion.textContent ?? '', addition.textContent ?? '')) {
+        const delBucket = rowsByKey.get(`change-deletion\0${deletionIndex}`);
+        if (delBucket) {
+          for (let j = 0; j < delBucket.length; j += 1) {
+            delBucket[j]!.setAttribute(DISSIMILAR_ATTRIBUTE, '');
+          }
+        }
+        const additionIndex = addition.dataset.lineIndex;
+        if (additionIndex) {
+          const addBucket = rowsByKey.get(`change-addition\0${additionIndex}`);
+          if (addBucket) {
+            for (let j = 0; j < addBucket.length; j += 1) {
+              addBucket[j]!.setAttribute(DISSIMILAR_ATTRIBUTE, '');
+            }
+          }
+        }
       }
     }
   };
-}
-
-// Marks every rendered row of that line (code and gutter cells share its line index).
-function markRows(root: ShadowRoot, contentRow: HTMLElement): void {
-  const { lineIndex, lineType } = contentRow.dataset;
-
-  if (!lineIndex || !lineType) {
-    return;
-  }
-
-  for (const row of root.querySelectorAll<HTMLElement>(`[data-line-type="${lineType}"][data-line-index="${lineIndex}"]`)) {
-    row.setAttribute(DISSIMILAR_ATTRIBUTE, '');
-  }
 }

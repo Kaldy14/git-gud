@@ -1,7 +1,7 @@
 // The pull-request diff surface: a files panel (or the caller's own panel) beside every file of the
 // current scope stacked in one scroller, under a thin progress strip. Bodies mount lazily near the viewport.
 import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, Ref } from 'react';
-import { useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FileDiffOptions } from '@pierre/diffs';
 import { useWorkerPool } from '@pierre/diffs/react';
 import {
@@ -229,7 +229,21 @@ export function ReviewFilesView({
       if (!scroller) return;
       scrollTopsRef.current.set(scopeKey, scroller.scrollTop);
       const top = scroller.getBoundingClientRect().top + STICKY_HEADER_HEIGHT + 1;
-      const visible = displayFiles.find((file) => (sectionsRef.current.get(file.path)?.getBoundingClientRect().bottom ?? 0) > top);
+      // Binary search for the first stacked file whose bottom extends past the sticky header line.
+      let low = 0;
+      let high = displayFiles.length - 1;
+      let visibleIndex = -1;
+      while (low <= high) {
+        const mid = (low + high) >>> 1;
+        const rect = sectionsRef.current.get(displayFiles[mid]!.path)?.getBoundingClientRect();
+        if ((rect?.bottom ?? 0) > top) {
+          visibleIndex = mid;
+          high = mid - 1;
+        } else {
+          low = mid + 1;
+        }
+      }
+      const visible = visibleIndex >= 0 ? displayFiles[visibleIndex] : undefined;
       if (visible && visible.path !== currentPath) {
         currentByScopeRef.current.set(scopeKey, visible.path);
         setCurrentPath(visible.path);
@@ -702,7 +716,7 @@ function prepareChunk(chunk: GitReviewChunk, context: GitReviewFileContext | und
   return diff;
 }
 
-function ReviewStackedFileBody({
+const ReviewStackedFileBody = memo(function ReviewStackedFileBody({
   hidden,
   file,
   mountedChunkIds,
@@ -746,7 +760,7 @@ function ReviewStackedFileBody({
         )} />
     </div>
   );
-}
+});
 
 /** The tree's viewed mark. Ticking a file draws it; a file that was already viewed just shows it. */
 function ViewedTick({ viewed }: { viewed: boolean }): ReactElement {

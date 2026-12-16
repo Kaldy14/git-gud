@@ -63,7 +63,7 @@ type SourceLineGroup = {
 };
 
 type SearchLocationInput = {
-  lines: SourceLine[];
+  lines: readonly SourceLine[];
   matchedIndexes: number[];
   kind: ReviewSearchLine['kind'];
 };
@@ -222,16 +222,19 @@ function searchFullChangedFiles(
     const isDeletedFile = fileCandidates.every(
       (candidate) => candidate.chunk.changeType === 'deleted'
     );
-    const primaryContents = isDeletedFile ? context.oldContents : context.newContents;
-    const primaryKind: ReviewSearchLine['kind'] = isDeletedFile ? 'deletion' : 'context';
-    const primaryLines = sourceLinesFromContents(primaryContents, primaryKind);
+    const primaryPrepared = getPreparedContextLines(context, isDeletedFile ? 'old' : 'new');
     const remaining = MAX_REVIEW_SEARCH_LOCATIONS - locationCount;
 
     if (remaining <= 0) {
       return finalizeResults(results, true, fullFileFallbackCount);
     }
 
-    const primaryLocations = findSearchLocations(primaryLines, normalizedQuery, remaining);
+    const primaryLocations = findSearchLocations(
+      primaryPrepared.lines,
+      normalizedQuery,
+      remaining,
+      primaryPrepared.normalizedLines
+    );
     appendFileLocations(results, preferredCandidate, primaryLocations, false);
     locationCount += primaryLocations.length;
 
@@ -321,28 +324,61 @@ function appendFileLocations(
 function findSearchLocations(
   lines: readonly SourceLine[],
   normalizedQuery: string,
-  limit: number
+  limit: number,
+  preNormalizedLines?: readonly string[]
 ): ReviewSearchLocation[] {
   if (lines.length === 0 || limit <= 0) {
     return [];
   }
 
-  const queryLineCount = Math.max(normalizedQuery.split('\n').length, 1);
-  const windowLineCount = Math.min(queryLineCount, lines.length);
+  const queryParts = normalizedQuery.split('\n');
+  const queryLineCount = Math.max(queryParts.length, 1);
   const locations: ReviewSearchLocation[] = [];
+
+  if (queryLineCount === 1) {
+    for (let index = 0; index < lines.length && locations.length < limit; index += 1) {
+      const normalizedLine = preNormalizedLines
+        ? preNormalizedLines[index]!
+        : normalizeSearchLine(lines[index]!.text);
+
+      if (!normalizedLine.includes(normalizedQuery)) {
+        continue;
+      }
+
+      locations.push(createSearchLocation({
+        lines,
+        matchedIndexes: [index],
+        kind: lines[index]?.kind ?? 'context'
+      }, locations.length));
+    }
+    return locations;
+  }
+
+  const windowLineCount = Math.min(queryLineCount, lines.length);
   const seenRanges = new Set<string>();
+  const firstPart = queryParts[0]!;
 
   for (let startIndex = 0; startIndex < lines.length && locations.length < limit; startIndex += 1) {
+    if (preNormalizedLines && firstPart && !preNormalizedLines[startIndex]!.includes(firstPart)) {
+      continue;
+    }
+
     const endIndex = Math.min(startIndex + windowLineCount, lines.length);
-    const windowLines = lines.slice(startIndex, endIndex);
-    const normalizedWindow = normalizeSearchValue(windowLines.map((line) => line.text).join('\n'));
+    const windowParts: string[] = [];
+    for (let i = startIndex; i < endIndex; i += 1) {
+      windowParts.push(preNormalizedLines ? preNormalizedLines[i]! : normalizeSearchLine(lines[i]!.text));
+    }
+    const normalizedWindow = windowParts.join('\n').trim();
 
     if (!normalizedWindow.includes(normalizedQuery)) {
       continue;
     }
 
-    const matchedIndexes = windowLines.map((_line, index) => startIndex + index);
-    const rangeKey = `${matchedIndexes[0]}:${matchedIndexes.at(-1)}`;
+    const matchedIndexes: number[] = [];
+    for (let i = startIndex; i < endIndex; i += 1) {
+      matchedIndexes.push(i);
+    }
+    const rangeKey = `${matchedIndexes[0]}:${matchedIndexes[matchedIndexes.length - 1]}`;
 
     if (seenRanges.has(rangeKey)) {
       continue;
@@ -350,14 +386,12 @@ function findSearchLocations(
 
     seenRanges.add(rangeKey);
     locations.push(createSearchLocation({
-      lines: [...lines],
+      lines,
       matchedIndexes,
-      kind: windowLines[0]?.kind ?? 'context'
+      kind: lines[startIndex]?.kind ?? 'context'
     }, locations.length));
 
-    if (queryLineCount > 1) {
-      startIndex += Math.max(queryLineCount - 1, 0);
-    }
+    startIndex += Math.max(queryLineCount - 1, 0);
   }
 
   return locations;
@@ -458,25 +492,55 @@ function extractChangedLineGroups(patch: string): SourceLineGroup[] {
   return groups;
 }
 
-function sourceLinesFromContents(
-  contents: string,
-  kind: ReviewSearchLine['kind']
-): SourceLine[] {
-  return contents.split(/\r?\n/).map((text, index) => ({
-    number: index + 1,
-    text,
-    kind
-  }));
+type PreparedSourceLines = {
+  lines: SourceLine[];
+  normalizedLines: string[];
+};
+
+const preparedContextLinesCache = new WeakMap<
+  GitReviewFileContext,
+  { old?: PreparedSourceLines; new?: PreparedSourceLines }
+>();
+
+function getPreparedContextLines(
+  context: GitReviewFileContext,
+  side: 'old' | 'new'
+): PreparedSourceLines {
+  let entry = preparedContextLinesCache.get(context);
+  if (!entry) {
+    entry = {};
+    preparedContextLinesCache.set(context, entry);
+  }
+  const existing = entry[side];
+  if (existing) {
+    return existing;
+  }
+  const contents = side === 'old' ? context.oldContents : context.newContents;
+  const kind: ReviewSearchLine['kind'] = side === 'old' ? 'deletion' : 'context';
+  const rawLines = contents.split(/\r?\n/);
+  const lines: SourceLine[] = new Array(rawLines.length);
+  const normalizedLines: string[] = new Array(rawLines.length);
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const text = rawLines[i]!;
+    lines[i] = { number: i + 1, text, kind };
+    normalizedLines[i] = normalizeSearchLine(text);
+  }
+  const prepared = { lines, normalizedLines };
+  entry[side] = prepared;
+  return prepared;
+}
+
+function normalizeSearchLine(line: string): string {
+  return line.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 function normalizeSearchValue(value: string): string {
   return value
     .replace(/\r\n/g, '\n')
     .split('\n')
-    .map((line) => line.trim().replace(/\s+/g, ' '))
+    .map(normalizeSearchLine)
     .join('\n')
-    .trim()
-    .toLocaleLowerCase();
+    .trim();
 }
 
 function finalizeResults(

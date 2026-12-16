@@ -685,9 +685,9 @@ export function ReviewView({
   });
 
   // A hidden tab's review never takes focus.
-  function focusReview(): void {
+  const focusReview = useCallback((): void => {
     if (active) sectionRef.current?.focus({ preventScroll: true });
-  }
+  }, [active]);
 
   // Mounting (a new pull request after J/K, a new head) leaves focus where the reader put it inside the
   // pull request workspace, such as on the rail, so the rail's arrows keep working.
@@ -869,12 +869,16 @@ export function ReviewView({
     });
   }
 
-  function cancelCommentComposer(): void {
+  const resetCommentMutation = commentMutation.reset;
+  const mutateComment = commentMutation.mutate;
+  const clearLineCommentBody = lineCommentBody.clear;
+
+  const cancelCommentComposer = useCallback((): void => {
     setSelectedCommentTarget(undefined);
-    lineCommentBody.clear();
-    commentMutation.reset();
+    clearLineCommentBody();
+    resetCommentMutation();
     focusReview();
-  }
+  }, [clearLineCommentBody, focusReview, resetCommentMutation]);
 
   function selectReviewUnit(
     unitId: string,
@@ -1260,62 +1264,77 @@ export function ReviewView({
     }
   }
 
-  function handleSelectCommentLines(
-    chunkId: string,
-    path: string,
-    range: SelectedLineRange | null
-  ): void {
-    if (!range) {
-      if (selectedCommentTarget?.kind === 'line' && selectedCommentTarget.chunkId === chunkId) {
-        cancelCommentComposer();
+  const handleSelectCommentLines = useCallback(
+    (
+      chunkId: string,
+      path: string,
+      range: SelectedLineRange | null
+    ): void => {
+      if (!range) {
+        setSelectedCommentTarget((current) => {
+          if (current?.kind === 'line' && current.chunkId === chunkId) {
+            clearLineCommentBody();
+            resetCommentMutation();
+            focusReview();
+            return undefined;
+          }
+          return current;
+        });
+        return;
       }
-      return;
-    }
 
-    setSelectedCommentTarget({ kind: 'line', chunkId, path, range });
-    commentMutation.reset();
-  }
+      setSelectedCommentTarget({ kind: 'line', chunkId, path, range });
+      resetCommentMutation();
+    },
+    [clearLineCommentBody, focusReview, resetCommentMutation]
+  );
 
-  function handleSelectCommentFile(chunkId: string, path: string): void {
-    setSelectedCommentTarget({ kind: 'file', chunkId, path });
-    commentMutation.reset();
-  }
+  const handleSelectCommentFile = useCallback(
+    (chunkId: string, path: string): void => {
+      setSelectedCommentTarget({ kind: 'file', chunkId, path });
+      resetCommentMutation();
+    },
+    [resetCommentMutation]
+  );
 
-  function handleSubmitComment(event: FormEvent<HTMLFormElement>, body: string): void {
-    event.preventDefault();
-    const trimmedBody = body.trim();
+  const handleSubmitComment = useCallback(
+    (event: FormEvent<HTMLFormElement>, body: string): void => {
+      event.preventDefault();
+      const trimmedBody = body.trim();
 
-    if (!selectedCommentTarget || !trimmedBody) {
-      return;
-    }
-    if (selectedCommentTarget.kind === 'file') {
-      commentMutation.mutate({
-        kind: 'file',
-        comment: { body: trimmedBody, path: selectedCommentTarget.path }
+      if (!selectedCommentTarget || !trimmedBody) {
+        return;
+      }
+      if (selectedCommentTarget.kind === 'file') {
+        mutateComment({
+          kind: 'file',
+          comment: { body: trimmedBody, path: selectedCommentTarget.path }
+        });
+        return;
+      }
+      const selection = normalizeReviewLineSelection(selectedCommentTarget.range);
+
+      if (
+        !selection ||
+        selection.side !== selection.startSide
+      ) {
+        return;
+      }
+
+      mutateComment({
+        kind: 'line',
+        comment: {
+          body: trimmedBody,
+          path: selectedCommentTarget.path,
+          line: selection.line,
+          side: selection.side,
+          startLine: selection.startLine,
+          startSide: selection.startLine ? selection.startSide : undefined
+        }
       });
-      return;
-    }
-    const selection = normalizeReviewLineSelection(selectedCommentTarget.range);
-
-    if (
-      !selection ||
-      selection.side !== selection.startSide
-    ) {
-      return;
-    }
-
-    commentMutation.mutate({
-      kind: 'line',
-      comment: {
-        body: trimmedBody,
-        path: selectedCommentTarget.path,
-        line: selection.line,
-        side: selection.side,
-        startLine: selection.startLine,
-        startSide: selection.startLine ? selection.startSide : undefined
-      }
-    });
-  }
+    },
+    [mutateComment, selectedCommentTarget]
+  );
 
   const handleTypeDefinitionRequest = useCallback<ReviewTypeDefinitionRequest>(
     (chunk, token, event) => {
@@ -1525,32 +1544,53 @@ export function ReviewView({
     };
   }, [scheduleTypeDefinitionHover]);
 
-  const lineCollaboration: ReviewLineCollaboration | undefined =
-    onAddDraftLineComment && onAddDraftFileComment
-    ? {
-        threads: commentThreads,
-        selectedChunkId: selectedCommentTarget?.chunkId,
-        selectedPath: selectedCommentTarget?.path,
-        selectedSubject: selectedCommentTarget?.kind,
-        selectedLines:
-          selectedCommentTarget?.kind === 'line' ? selectedCommentTarget.range : null,
-        getBody: lineCommentBody.get,
-        isSubmitting: commentMutation.isPending,
-        errorMessage:
-          commentMutation.error instanceof Error
-            ? commentMutation.error.message
-            : undefined,
-        onSelectLines: handleSelectCommentLines,
-        onSelectFile: handleSelectCommentFile,
-        onBodyChange: lineCommentBody.set,
-        onCancel: cancelCommentComposer,
-        onSubmit: handleSubmitComment,
-        onAddDraftReply,
-        onUpdateComment,
-        onUpdateDraftComment,
-        onRemoveDraftComment
-      }
-    : undefined;
+  const commentErrorMessage =
+    commentMutation.error instanceof Error
+      ? commentMutation.error.message
+      : undefined;
+  const lineCollaboration = useMemo<ReviewLineCollaboration | undefined>(
+    () =>
+      onAddDraftLineComment && onAddDraftFileComment
+        ? {
+            threads: commentThreads,
+            selectedChunkId: selectedCommentTarget?.chunkId,
+            selectedPath: selectedCommentTarget?.path,
+            selectedSubject: selectedCommentTarget?.kind,
+            selectedLines:
+              selectedCommentTarget?.kind === 'line' ? selectedCommentTarget.range : null,
+            getBody: lineCommentBody.get,
+            isSubmitting: commentMutation.isPending,
+            errorMessage: commentErrorMessage,
+            onSelectLines: handleSelectCommentLines,
+            onSelectFile: handleSelectCommentFile,
+            onBodyChange: lineCommentBody.set,
+            onCancel: cancelCommentComposer,
+            onSubmit: handleSubmitComment,
+            onAddDraftReply,
+            onUpdateComment,
+            onUpdateDraftComment,
+            onRemoveDraftComment
+          }
+        : undefined,
+    [
+      onAddDraftLineComment,
+      onAddDraftFileComment,
+      commentThreads,
+      selectedCommentTarget,
+      lineCommentBody.get,
+      lineCommentBody.set,
+      commentMutation.isPending,
+      commentErrorMessage,
+      handleSelectCommentLines,
+      handleSelectCommentFile,
+      cancelCommentComposer,
+      handleSubmitComment,
+      onAddDraftReply,
+      onUpdateComment,
+      onUpdateDraftComment,
+      onRemoveDraftComment
+    ]
+  );
 
   const guideControls = isReviewGuideEnabled && reviewPlan?.units.length ? (
     <div className="review-guide-header-controls">
@@ -2515,7 +2555,7 @@ function ReviewBody({
                           preparedDiffs={preparedDiffs}
                           diffOptions={diffOptions}
                           lineCollaboration={lineCollaboration}
-                          agentNotes={agentNotesByPath.get(file.chunks[0]!.path) ?? []}
+                          agentNotes={agentNotesByPath.get(file.chunks[0]!.path) ?? NO_AGENT_NOTES}
                           guideNotes={selectedGuideUnit?.summaries ? NO_GUIDE_NOTES : selectedGuideUnit?.inlineNotes ?? NO_GUIDE_NOTES}
                           guideFile={selectedGuideUnit?.files.find((item) => item.path === file.chunks[0].path)}
                           guideSide={guideLocation?.file.side}
@@ -2599,6 +2639,17 @@ function ReviewSearchPanel({
         .find(({ index }) => index === search.activeLocationIndex),
     [indexedFiles, search.activeLocationIndex]
   );
+
+  const searchHighlightsByFileId = useMemo(() => {
+    const map = new Map<string, ReadonlyMap<string, readonly ReviewSearchLine[]>>();
+    for (const { file, locations } of indexedFiles) {
+      const matchedLines = locations.flatMap(({ location }) =>
+        location.lines.filter((line) => line.isMatch)
+      );
+      map.set(file.id, new Map([[file.chunk.id, matchedLines]]));
+    }
+    return map;
+  }, [indexedFiles]);
 
   useEffect(() => {
     const input = inputRef.current;
@@ -2820,12 +2871,7 @@ function ReviewSearchPanel({
             text="No matches in the selected review scope."
           />
         ) : (
-          indexedFiles.map(({ file, locations }) => {
-            const matchedLines = locations.flatMap(({ location }) =>
-              location.lines.filter((line) => line.isMatch)
-            );
-
-            return (
+          indexedFiles.map(({ file, locations }) => (
               <section
                 className="review-search-file"
                 data-active={locations.some(
@@ -2862,12 +2908,11 @@ function ReviewSearchPanel({
                   typeDefinitionPaths={typeDefinitionPaths}
                   typeDefinitionInteraction={typeDefinitionInteraction}
                   isCollapsed={collapsedChunkIds.has(file.chunk.id)}
-                  searchHighlightsByChunk={new Map([[file.chunk.id, matchedLines]])}
+                  searchHighlightsByChunk={searchHighlightsByFileId.get(file.id)}
                   onToggleCollapsed={() => toggleChunk(file.chunk.id)}
                 />
               </section>
-            );
-          })
+            ))
         )}
       </div>
     </>

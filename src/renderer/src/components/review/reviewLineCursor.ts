@@ -64,21 +64,51 @@ export function moveReviewLineCursor(
   return { chunkId: neighbour.dataset.reviewChunkId!, index, anchor: index };
 }
 
+const paintedCursorElements = new WeakMap<ParentNode, HTMLElement[]>();
+
 /** Marks the cursor rows and scrolls the active one into view. */
 export function paintReviewLineCursor(container: ParentNode, cursor: ReviewLineCursor | undefined): void {
-  for (const chunk of reviewChunkElements(container)) {
-    const root = chunkRoot(chunk);
-    root?.querySelectorAll(`[${REVIEW_LINE_CURSOR_ATTRIBUTE}]`).forEach((row) => row.removeAttribute(REVIEW_LINE_CURSOR_ATTRIBUTE));
-    if (!root || !cursor || chunk.dataset.reviewChunkId !== cursor.chunkId) continue;
-    const lines = reviewChunkLines(chunk);
-    const [from, to] = cursor.anchor <= cursor.index ? [cursor.anchor, cursor.index] : [cursor.index, cursor.anchor];
-    for (const line of lines.slice(from, to + 1)) {
-      line.setAttribute(REVIEW_LINE_CURSOR_ATTRIBUTE, '');
-      // The number gutter is a sibling row sharing the line index.
-      root.querySelector(`[data-column-number][data-line-index="${line.dataset.lineIndex}"]`)?.setAttribute(REVIEW_LINE_CURSOR_ATTRIBUTE, '');
+  const previouslyPainted = paintedCursorElements.get(container);
+  if (previouslyPainted) {
+    for (let i = 0; i < previouslyPainted.length; i += 1) {
+      previouslyPainted[i]!.removeAttribute(REVIEW_LINE_CURSOR_ATTRIBUTE);
     }
-    lines[cursor.index]?.scrollIntoView({ block: 'nearest' });
+    paintedCursorElements.delete(container);
+  } else {
+    for (const chunk of reviewChunkElements(container)) {
+      const root = chunkRoot(chunk);
+      root?.querySelectorAll(`[${REVIEW_LINE_CURSOR_ATTRIBUTE}]`).forEach((row) => row.removeAttribute(REVIEW_LINE_CURSOR_ATTRIBUTE));
+    }
   }
+
+  if (!cursor) {
+    return;
+  }
+
+  const targetChunk = reviewChunkElements(container).find((chunk) => chunk.dataset.reviewChunkId === cursor.chunkId);
+  const root = targetChunk ? chunkRoot(targetChunk) : null;
+  if (!targetChunk || !root) {
+    return;
+  }
+
+  const lines = reviewChunkLines(targetChunk);
+  const [from, to] = cursor.anchor <= cursor.index ? [cursor.anchor, cursor.index] : [cursor.index, cursor.anchor];
+  const newlyPainted: HTMLElement[] = [];
+
+  for (let idx = from; idx <= to && idx < lines.length; idx += 1) {
+    const line = lines[idx]!;
+    line.setAttribute(REVIEW_LINE_CURSOR_ATTRIBUTE, '');
+    newlyPainted.push(line);
+    // The number gutter is a sibling row sharing the line index.
+    const gutter = root.querySelector<HTMLElement>(`[data-column-number][data-line-index="${line.dataset.lineIndex}"]`);
+    if (gutter) {
+      gutter.setAttribute(REVIEW_LINE_CURSOR_ATTRIBUTE, '');
+      newlyPainted.push(gutter);
+    }
+  }
+
+  paintedCursorElements.set(container, newlyPainted);
+  lines[cursor.index]?.scrollIntoView({ block: 'nearest' });
 }
 
 /** The line range the cursor covers, in the shape Pierre's line selection reports. */

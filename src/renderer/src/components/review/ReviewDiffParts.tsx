@@ -2,7 +2,7 @@
 // one file with its hunks, line/file comment threads, the inline composer and inline notes.
 import { EASE_OUT } from '@renderer/lib/motion';
 import type { FormEvent, ReactElement, ReactNode } from 'react';
-import { createContext, Fragment, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type {
   DiffLineAnnotation,
   DiffTokenEventBaseProps,
@@ -456,7 +456,7 @@ export function ReviewFileBody({
   );
 }
 
-export function ReviewChunk({
+export const ReviewChunk = memo(function ReviewChunk({
   chunk,
   preparedDiff,
   diffOptions,
@@ -591,29 +591,46 @@ export function ReviewChunk({
       normalizedSelection
     ]
   );
-  const interactiveDiffOptions: FileDiffOptions<ReviewDiffAnnotation> = lineCollaboration
-    ? createReviewLineSelectionOptions(
-        contextualDiffOptions,
-        (range) => lineCollaboration.onSelectLines(chunk.id, chunk.path, range),
-        lineCollaboration.selectedChunkId !== undefined
-      )
-    : contextualDiffOptions;
+  const hasLineCollaboration = Boolean(lineCollaboration);
+  const hasOpenComposer = lineCollaboration?.selectedChunkId !== undefined;
+  const onSelectLines = lineCollaboration?.onSelectLines;
+  const handleSelectLines = useCallback(
+    (range: SelectedLineRange | null) => {
+      onSelectLines?.(chunk.id, chunk.path, range);
+    },
+    [chunk.id, chunk.path, onSelectLines]
+  );
+  // Keep options referentially stable across unrelated renders so @pierre/diffs skips Shadow DOM rebuilds.
+  const interactiveDiffOptions = useMemo<FileDiffOptions<ReviewDiffAnnotation>>(
+    () =>
+      hasLineCollaboration
+        ? createReviewLineSelectionOptions(
+            contextualDiffOptions,
+            handleSelectLines,
+            hasOpenComposer
+          )
+        : contextualDiffOptions,
+    [contextualDiffOptions, handleSelectLines, hasLineCollaboration, hasOpenComposer]
+  );
 
-  const renderCommentUtility: DiffBasePropsReact<ReviewDiffAnnotation>['renderGutterUtility'] =
-    lineCollaboration && lineCollaboration.selectedChunkId === undefined
-      ? (getHoveredLine) => (
-          <button className="review-gutter-comment" type="button"
-            aria-label={`Comment on line in ${chunk.path}`} title="Comment on line"
-            onClick={() => {
-              const line = getHoveredLine();
-              if (line) lineCollaboration.onSelectLines(chunk.id, chunk.path, {
-                start: line.lineNumber, end: line.lineNumber, side: line.side
-              });
-            }}>
-            <Plus size={14} aria-hidden="true" />
-          </button>
-        )
-      : undefined;
+  const renderCommentUtility = useMemo<DiffBasePropsReact<ReviewDiffAnnotation>['renderGutterUtility']>(
+    () =>
+      hasLineCollaboration && !hasOpenComposer && onSelectLines
+        ? (getHoveredLine) => (
+            <button className="review-gutter-comment" type="button"
+              aria-label={`Comment on line in ${chunk.path}`} title="Comment on line"
+              onClick={() => {
+                const line = getHoveredLine();
+                if (line) onSelectLines(chunk.id, chunk.path, {
+                  start: line.lineNumber, end: line.lineNumber, side: line.side
+                });
+              }}>
+              <Plus size={14} aria-hidden="true" />
+            </button>
+          )
+        : undefined,
+    [chunk.id, chunk.path, hasLineCollaboration, hasOpenComposer, onSelectLines]
+  );
 
   return (
     <section className="review-chunk" data-review-chunk-id={chunk.id}
@@ -692,7 +709,7 @@ export function ReviewChunk({
       )}
     </section>
   );
-}
+});
 
 export function ReviewGuideInlineNote({ note }: { note: ReviewInlineGuideNote }): ReactElement {
   const [hidden, setHidden] = useState(false);
@@ -1280,58 +1297,74 @@ export function formatReviewLineSelection(
     : String(selection.line);
 }
 
-export function patchContainsLine(
-  patch: string,
-  targetLine: number,
-  side: 'left' | 'right'
-): boolean {
+const MAX_PATCH_LINE_CACHE = 512;
+const patchLineCache = new Map<string, { left: Set<number>; right: Set<number> }>();
+
+function getPatchLineSets(patch: string): { left: Set<number>; right: Set<number> } {
+  const cached = patchLineCache.get(patch);
+  if (cached) {
+    return cached;
+  }
+
+  const left = new Set<number>();
+  const right = new Set<number>();
   let oldLine = 0;
   let newLine = 0;
   let inHunk = false;
 
   for (const line of patch.split('\n')) {
-    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u);
-    if (hunk) {
-      oldLine = Number(hunk[1]);
-      newLine = Number(hunk[2]);
-      inHunk = true;
-      continue;
+    if (line.startsWith('@@ ')) {
+      const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u);
+      if (hunk) {
+        oldLine = Number(hunk[1]);
+        newLine = Number(hunk[2]);
+        inHunk = true;
+        continue;
+      }
     }
     if (!inHunk || line.startsWith('\\')) {
       continue;
     }
     if (line.startsWith('+')) {
-      if (side === 'right' && newLine === targetLine) {
-        return true;
-      }
+      right.add(newLine);
       newLine += 1;
       continue;
     }
     if (line.startsWith('-')) {
-      if (side === 'left' && oldLine === targetLine) {
-        return true;
-      }
+      left.add(oldLine);
       oldLine += 1;
       continue;
     }
-    if (
-      (side === 'left' && oldLine === targetLine) ||
-      (side === 'right' && newLine === targetLine)
-    ) {
-      return true;
-    }
+    left.add(oldLine);
+    right.add(newLine);
     oldLine += 1;
     newLine += 1;
   }
 
-  return false;
+  if (patchLineCache.size >= MAX_PATCH_LINE_CACHE) {
+    patchLineCache.clear();
+  }
+  const sets = { left, right };
+  patchLineCache.set(patch, sets);
+  return sets;
 }
 
+export function patchContainsLine(
+  patch: string,
+  targetLine: number,
+  side: 'left' | 'right'
+): boolean {
+  const sets = getPatchLineSets(patch);
+  return side === 'left' ? sets.left.has(targetLine) : sets.right.has(targetLine);
+}
+
+const reviewCommentDateFormatter = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'short'
+});
+
 export function formatReviewCommentDate(value: string): string {
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short'
-  }).format(new Date(value));
+  return reviewCommentDateFormatter.format(new Date(value));
 }
 
 export const REVIEW_ROLE_LABELS: Record<string, string> = { anchor: 'Changed here', usage: 'Uses it', related: 'Related' };

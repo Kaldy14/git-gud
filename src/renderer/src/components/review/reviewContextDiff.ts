@@ -46,13 +46,61 @@ export function prepareReviewDiff(
   }
 }
 
+type CachedContextDiff = {
+  fingerprint: string;
+  fullDiffByNames: Map<string, { fullDiff: FileDiffMetadata; hunkIndexByCoords: Map<string, number> }>;
+};
+
+const contextDiffCache = new WeakMap<GitReviewFileContext, CachedContextDiff>();
+
+function getCachedContextData(context: GitReviewFileContext): CachedContextDiff {
+  let cached = contextDiffCache.get(context);
+  if (!cached) {
+    cached = {
+      fingerprint: `${fingerprintString(context.oldContents)}:${fingerprintString(context.newContents)}`,
+      fullDiffByNames: new Map()
+    };
+    contextDiffCache.set(context, cached);
+  }
+  return cached;
+}
+
+function getCachedFullDiff(
+  context: GitReviewFileContext,
+  oldName: string,
+  newName: string
+): { fullDiff: FileDiffMetadata; hunkIndexByCoords: Map<string, number> } {
+  const cached = getCachedContextData(context);
+  const nameKey = `${oldName}\0${newName}`;
+  let entry = cached.fullDiffByNames.get(nameKey);
+  if (!entry) {
+    const fullDiff = parseDiffFromFile(
+      { name: oldName, contents: context.oldContents },
+      { name: newName, contents: context.newContents },
+      { context: 3 },
+      true
+    );
+    const hunkIndexByCoords = new Map<string, number>();
+    for (let index = 0; index < fullDiff.hunks.length; index += 1) {
+      const h = fullDiff.hunks[index]!;
+      const coordKey = `${h.additionStart}:${h.additionCount}:${h.deletionStart}:${h.deletionCount}`;
+      if (!hunkIndexByCoords.has(coordKey)) {
+        hunkIndexByCoords.set(coordKey, index);
+      }
+    }
+    entry = { fullDiff, hunkIndexByCoords };
+    cached.fullDiffByNames.set(nameKey, entry);
+  }
+  return entry;
+}
+
 function createReviewDiffCacheKey(
   prefix: string,
   chunk: GitReviewChunk,
   context: GitReviewFileContext | undefined
 ): string {
   const contentFingerprint = context
-    ? `${fingerprintString(context.oldContents)}:${fingerprintString(context.newContents)}`
+    ? getCachedContextData(context).fingerprint
     : fingerprintString(chunk.patch);
 
   return `review:${prefix}:${chunk.id}:${contentFingerprint}`;
@@ -87,21 +135,18 @@ export function createExpandableReviewDiff(
       return undefined;
     }
 
-    const fullDiff = parseDiffFromFile(
-      {
-        name: chunk.originalPath ?? chunk.path,
-        contents: context.oldContents
-      },
-      {
-        name: chunk.path,
-        contents: context.newContents
-      },
-      { context: 3 },
-      true
+    const { fullDiff, hunkIndexByCoords } = getCachedFullDiff(
+      context,
+      chunk.originalPath ?? chunk.path,
+      chunk.path
     );
-    const hunkIndex = fullDiff.hunks.findIndex((candidate) =>
-      hunksMatch(fullDiff, candidate, patchDiff, expectedHunk)
-    );
+    const exactCoordKey = `${expectedHunk.additionStart}:${expectedHunk.additionCount}:${expectedHunk.deletionStart}:${expectedHunk.deletionCount}`;
+    const exactIndex = hunkIndexByCoords.get(exactCoordKey);
+    const hunkIndex = exactIndex !== undefined
+      ? exactIndex
+      : fullDiff.hunks.findIndex((candidate) =>
+          hunksMatch(fullDiff, candidate, patchDiff, expectedHunk)
+        );
     const hunk = fullDiff.hunks[hunkIndex];
 
     if (!hunk) {
