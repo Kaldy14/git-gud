@@ -226,6 +226,12 @@ function createGroups(
   keysByRoot: Map<string, Set<string>>
 ): Map<string, IndexedRelationshipGroup> {
   const groups = new Map<string, IndexedRelationshipGroup>();
+  const chunkById = new Map<string, ReviewRelationshipChunk>();
+  for (const chunk of chunks) {
+    chunkById.set(chunk.id, chunk);
+  }
+  const hasAnyGraphql = maps.graphql.size > 0 || maps.graphqlQualified.size > 0;
+  const externalGraphqlIndex = hasAnyGraphql ? buildGraphqlExternalIndex(chunks) : undefined;
 
   for (const aliasKeys of keysByRoot.values()) {
     const renames = acceptedRenames.filter((rename) => aliasKeys.has(rename.fromKey) && aliasKeys.has(rename.toKey));
@@ -251,19 +257,23 @@ function createGroups(
       ...graphqlIds
     ]);
     const externalIds = new Set([...occurrenceIds].filter((id) => !anchorIds.has(id)));
-    const sourceAnchorPaths = new Set(
-      chunks
-        .filter((chunk) =>
-          sourceDeclarationIds.has(chunk.id) ||
-          sourceEnclosingIds.has(chunk.id) ||
-          sourceQualifiedIds.has(chunk.id)
-        )
-        .map((chunk) => chunk.path)
-    );
+    const sourceAnchorPaths = new Set<string>();
+    for (const id of sourceDeclarationIds) {
+      const chunk = chunkById.get(id);
+      if (chunk) sourceAnchorPaths.add(chunk.path);
+    }
+    for (const id of sourceEnclosingIds) {
+      const chunk = chunkById.get(id);
+      if (chunk) sourceAnchorPaths.add(chunk.path);
+    }
+    for (const id of sourceQualifiedIds) {
+      const chunk = chunkById.get(id);
+      if (chunk) sourceAnchorPaths.add(chunk.path);
+    }
     const hasRename = renames.length > 0;
-    const ambiguousDeclarations = hasAmbiguousDeclarations(chunks, sourceDeclarationIds);
+    const ambiguousDeclarations = hasAmbiguousDeclarations(chunkById, sourceDeclarationIds);
     const ambiguousIdentity = !hasRename && valuesForKeys(maps.sourceDeclarationNames, aliasKeys).size > 1;
-    const graphqlExternalIds = collectGraphqlExternalIds(chunks, aliasKeys, graphqlIds);
+    const graphqlExternalIds = collectGraphqlExternalIds(externalGraphqlIndex, aliasKeys, graphqlIds);
     const hasUniqueSourceAnchor = sourceAnchorPaths.size === 1 &&
       !ambiguousDeclarations &&
       (sourceDeclarationIds.size > 0 || sourceQualifiedIds.size > 0 || externalIds.size > 0);
@@ -309,44 +319,116 @@ function createGroups(
 }
 
 function hasAmbiguousDeclarations(
-  chunks: ReviewRelationshipChunk[],
+  chunkById: ReadonlyMap<string, ReviewRelationshipChunk>,
   declarationIds: ReadonlySet<string>
 ): boolean {
   if (declarationIds.size <= 1) {
     return false;
   }
 
-  const scopeKeys = chunks
-    .filter((chunk) => declarationIds.has(chunk.id))
-    .map((chunk) => normalizedScopeKey(chunk.enclosingSymbols));
+  let firstScope: string | undefined;
 
-  return scopeKeys.some((scope) => !scope) || new Set(scopeKeys).size > 1;
+  for (const id of declarationIds) {
+    const chunk = chunkById.get(id);
+    if (!chunk) continue;
+    const scope = normalizedScopeKey(chunk.enclosingSymbols);
+    if (!scope) {
+      return true;
+    }
+    if (firstScope === undefined) {
+      firstScope = scope;
+    } else if (scope !== firstScope) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 function normalizedScopeKey(symbols: Iterable<string>): string {
   return [...symbols].map(normalizeReviewSymbol).filter(Boolean).sort().join('|');
 }
 
+type GraphqlExternalIndex = {
+  byJoined: Map<string, Array<{ chunkId: string; identifier: string }>>;
+  byWord: Map<string, Array<{ chunkId: string; identifier: string }>>;
+};
+
+function buildGraphqlExternalIndex(chunks: readonly ReviewRelationshipChunk[]): GraphqlExternalIndex {
+  const byJoined = new Map<string, Array<{ chunkId: string; identifier: string }>>();
+  const byWord = new Map<string, Array<{ chunkId: string; identifier: string }>>();
+
+  for (const chunk of chunks) {
+    if (isGraphqlReviewPath(chunk.path)) continue;
+    const seenIdentifiers = new Set<string>();
+    const addIdentifier = (identifier: string): void => {
+      if (seenIdentifiers.has(identifier)) return;
+      seenIdentifiers.add(identifier);
+      const words = reviewSymbolWords(identifier);
+      if (words.length === 0) return;
+      const entry = { chunkId: chunk.id, identifier };
+      const joined = words.join('');
+      const joinedBucket = byJoined.get(joined);
+      if (joinedBucket) joinedBucket.push(entry);
+      else byJoined.set(joined, [entry]);
+
+      const seenWords = new Set<string>();
+      for (const word of words) {
+        if (seenWords.has(word)) continue;
+        seenWords.add(word);
+        const wordBucket = byWord.get(word);
+        if (wordBucket) wordBucket.push(entry);
+        else byWord.set(word, [entry]);
+      }
+    };
+
+    for (const id of chunk.identifiers) addIdentifier(id);
+    for (const id of chunk.enclosingSymbols) addIdentifier(id);
+    for (const id of chunk.syntaxQualifiedSymbols) addIdentifier(id);
+  }
+
+  return { byJoined, byWord };
+}
+
 function collectGraphqlExternalIds(
-  chunks: ReviewRelationshipChunk[],
+  externalIndex: GraphqlExternalIndex | undefined,
   aliasKeys: ReadonlySet<string>,
   graphqlIds: ReadonlySet<string>
 ): Set<string> {
-  if (graphqlIds.size === 0) {
-    return new Set();
+  const matched = new Set<string>();
+  if (graphqlIds.size === 0 || !externalIndex) {
+    return matched;
   }
 
-  const aliases = [...aliasKeys].map((key) => key.replaceAll(':', ''));
-  return new Set(
-    chunks
-      .filter((chunk) => !graphqlIds.has(chunk.id) && !isGraphqlReviewPath(chunk.path))
-      .filter((chunk) =>
-        [...chunk.identifiers, ...chunk.enclosingSymbols, ...chunk.syntaxQualifiedSymbols].some((identifier) =>
-          aliases.some((alias) => codeMatchesGraphqlSymbol(identifier, alias))
-        )
-      )
-      .map((chunk) => chunk.id)
-  );
+  for (const key of aliasKeys) {
+    const alias = key.replaceAll(':', '');
+    const aliasWords = reviewSymbolWords(alias);
+    if (aliasWords.length === 0) continue;
+    const joined = aliasWords.join('');
+
+    const exactBucket = externalIndex.byJoined.get(joined);
+    if (exactBucket) {
+      for (const entry of exactBucket) {
+        if (!graphqlIds.has(entry.chunkId)) {
+          matched.add(entry.chunkId);
+        }
+      }
+    }
+
+    if (joined.length >= 6) {
+      const firstWordBucket = externalIndex.byWord.get(aliasWords[0]!);
+      if (firstWordBucket) {
+        for (const entry of firstWordBucket) {
+          if (graphqlIds.has(entry.chunkId) || matched.has(entry.chunkId)) continue;
+          if (codeMatchesGraphqlSymbol(entry.identifier, alias)) {
+            matched.add(entry.chunkId);
+          }
+        }
+      }
+    }
+  }
+
+  return matched;
 }
 
 function selectPrimaryKey(
@@ -396,20 +478,86 @@ function joinGraphqlCodeSymbols(
   maps: RelationshipMaps,
   protectedRenameKeys: ReadonlySet<string>
 ): void {
+  if (maps.graphql.size === 0) {
+    return;
+  }
+
   const codeKeys = new Set([
     ...maps.sourceDeclarations.keys(),
     ...maps.sourceEnclosing.keys(),
     ...maps.sourceQualified.keys()
   ]);
 
+  if (codeKeys.size === 0) {
+    return;
+  }
+
+  type CodeEntry = {
+    codeKey: string;
+    wordCount: number;
+    displays: string[];
+  };
+
+  const codeByJoined = new Map<string, CodeEntry[]>();
+  const codeByWord = new Map<string, CodeEntry[]>();
+
+  for (const codeKey of codeKeys) {
+    const displays = [...(maps.displays.get(codeKey) ?? [codeKey])];
+    const entry: CodeEntry = {
+      codeKey,
+      wordCount: reviewSymbolWords(codeKey).length,
+      displays
+    };
+    const seenJoined = new Set<string>();
+    const seenWords = new Set<string>();
+    for (const display of displays) {
+      const words = reviewSymbolWords(display);
+      if (words.length === 0) continue;
+      const joined = words.join('');
+      if (!seenJoined.has(joined)) {
+        seenJoined.add(joined);
+        const bucket = codeByJoined.get(joined);
+        if (bucket) bucket.push(entry);
+        else codeByJoined.set(joined, [entry]);
+      }
+      for (const word of words) {
+        if (!seenWords.has(word)) {
+          seenWords.add(word);
+          const bucket = codeByWord.get(word);
+          if (bucket) bucket.push(entry);
+          else codeByWord.set(word, [entry]);
+        }
+      }
+    }
+  }
+
   for (const graphqlKey of maps.graphql.keys()) {
     if (genericSymbols.has(graphqlKey)) {
       continue;
     }
 
-    const graphqlDisplays = maps.displays.get(graphqlKey) ?? new Set([graphqlKey]);
+    const graphqlWordCount = reviewSymbolWords(graphqlKey).length;
+    const graphqlDisplays = [...(maps.displays.get(graphqlKey) ?? [graphqlKey])];
+    const candidateEntries = new Set<CodeEntry>();
 
-    for (const codeKey of codeKeys) {
+    for (const graphqlDisplay of graphqlDisplays) {
+      const words = reviewSymbolWords(graphqlDisplay);
+      if (words.length === 0) continue;
+      const joined = words.join('');
+      const joinedBucket = codeByJoined.get(joined);
+      if (joinedBucket) {
+        for (const entry of joinedBucket) candidateEntries.add(entry);
+      }
+      if (joined.length >= 6) {
+        const firstWordBucket = codeByWord.get(words[0]!);
+        if (firstWordBucket) {
+          for (const entry of firstWordBucket) candidateEntries.add(entry);
+        }
+      }
+    }
+
+    for (const entry of candidateEntries) {
+      const codeKey = entry.codeKey;
       if (
         graphqlKey !== codeKey &&
         (protectedRenameKeys.has(graphqlKey) || protectedRenameKeys.has(codeKey))
@@ -417,16 +565,12 @@ function joinGraphqlCodeSymbols(
         continue;
       }
 
-      const graphqlWordCount = reviewSymbolWords(graphqlKey).length;
-      const codeWordCount = reviewSymbolWords(codeKey).length;
-
-      if (graphqlWordCount === 1 && codeWordCount - graphqlWordCount > 1) {
+      if (graphqlWordCount === 1 && entry.wordCount - graphqlWordCount > 1) {
         continue;
       }
 
-      const codeDisplays = maps.displays.get(codeKey) ?? new Set([codeKey]);
-      const matches = [...codeDisplays].some((codeDisplay) =>
-        [...graphqlDisplays].some((graphqlDisplay) => codeMatchesGraphqlSymbol(codeDisplay, graphqlDisplay))
+      const matches = entry.displays.some((codeDisplay) =>
+        graphqlDisplays.some((graphqlDisplay) => codeMatchesGraphqlSymbol(codeDisplay, graphqlDisplay))
       );
 
       if (matches) {

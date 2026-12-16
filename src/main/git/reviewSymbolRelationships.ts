@@ -47,12 +47,78 @@ type NormalizedChunkEvidence = {
 
 const minimumRelationshipScore = 48;
 
+type PreparedRelationshipGroup = {
+  group: IndexedRelationshipGroup;
+  symbolWords: ReadonlySet<string>;
+};
+
+type RelationshipGroupLookup = {
+  byAliasKey: Map<string, PreparedRelationshipGroup[]>;
+  graphqlByJoined: Map<string, PreparedRelationshipGroup[]>;
+  graphqlByWord: Map<string, PreparedRelationshipGroup[]>;
+};
+
+function buildRelationshipGroupLookup(
+  groups: Map<string, IndexedRelationshipGroup>
+): RelationshipGroupLookup {
+  const byAliasKey = new Map<string, PreparedRelationshipGroup[]>();
+  const graphqlByJoined = new Map<string, PreparedRelationshipGroup[]>();
+  const graphqlByWord = new Map<string, PreparedRelationshipGroup[]>();
+
+  for (const group of groups.values()) {
+    const prepared: PreparedRelationshipGroup = {
+      group,
+      symbolWords: new Set(reviewSymbolWords(group.symbol))
+    };
+
+    for (const key of group.aliasKeys) {
+      const bucket = byAliasKey.get(key);
+      if (bucket) bucket.push(prepared);
+      else byAliasKey.set(key, [prepared]);
+    }
+    for (const key of group.renameKeys) {
+      if (group.aliasKeys.has(key)) continue;
+      const bucket = byAliasKey.get(key);
+      if (bucket) bucket.push(prepared);
+      else byAliasKey.set(key, [prepared]);
+    }
+
+    if (group.graphqlRelationship && group.renameKeys.size === 0) {
+      const seenJoined = new Set<string>();
+      const seenWords = new Set<string>();
+      for (const alias of group.aliases) {
+        const words = reviewSymbolWords(alias);
+        if (words.length === 0) continue;
+        const joined = words.join('');
+        if (!seenJoined.has(joined)) {
+          seenJoined.add(joined);
+          const bucket = graphqlByJoined.get(joined);
+          if (bucket) bucket.push(prepared);
+          else graphqlByJoined.set(joined, [prepared]);
+        }
+        if (joined.length >= 6) {
+          const firstWord = words[0]!;
+          if (!seenWords.has(firstWord)) {
+            seenWords.add(firstWord);
+            const bucket = graphqlByWord.get(firstWord);
+            if (bucket) bucket.push(prepared);
+            else graphqlByWord.set(firstWord, [prepared]);
+          }
+        }
+      }
+    }
+  }
+
+  return { byAliasKey, graphqlByJoined, graphqlByWord };
+}
+
 export function collectSymbolAnchors(chunks: ReviewRelationshipChunk[]): SymbolAnchorIndex {
   const { groups, occurrences } = buildReviewRelationshipGroups(chunks);
+  const lookup = buildRelationshipGroupLookup(groups);
   const selectionsByChunkId = new Map<string, ReviewGroupSelection>();
 
   for (const chunk of chunks) {
-    const selection = selectBestGroup(chunk, groups, occurrences);
+    const selection = selectBestGroup(chunk, lookup, occurrences);
 
     if (selection) {
       selectionsByChunkId.set(chunk.id, selection);
@@ -69,23 +135,78 @@ export function selectChunkReviewGroup(
   return index.selectionsByChunkId.get(chunk.id);
 }
 
+function collectCandidateGroupsForChunk(
+  chunk: ReviewRelationshipChunk,
+  evidence: NormalizedChunkEvidence,
+  lookup: RelationshipGroupLookup
+): Set<PreparedRelationshipGroup> {
+  const candidates = new Set<PreparedRelationshipGroup>();
+  const addForKey = (key: string): void => {
+    const bucket = lookup.byAliasKey.get(key);
+    if (!bucket) return;
+    for (let i = 0; i < bucket.length; i += 1) {
+      candidates.add(bucket[i]!);
+    }
+  };
+
+  for (const key of evidence.declarationKeys) addForKey(key);
+  for (const key of evidence.enclosingKeys) addForKey(key);
+  for (const key of evidence.qualifiedCodeKeys) addForKey(key);
+  for (const key of evidence.qualifiedGraphqlKeys) addForKey(key);
+  for (const key of evidence.graphqlKeys) addForKey(key);
+  for (const key of evidence.changedIdentifierKeys) addForKey(key);
+  for (const key of evidence.syntaxRoles.keys()) addForKey(key);
+  for (const key of evidence.changedSyntaxRoles.keys()) addForKey(key);
+  for (const rename of evidence.renames) {
+    addForKey(rename.fromKey);
+    addForKey(rename.toKey);
+  }
+
+  if (lookup.graphqlByJoined.size > 0 || lookup.graphqlByWord.size > 0) {
+    const addGraphqlMatches = (identifier: string): void => {
+      const words = reviewSymbolWords(identifier);
+      if (words.length === 0) return;
+      const joinedBucket = lookup.graphqlByJoined.get(words.join(''));
+      if (joinedBucket) {
+        for (let i = 0; i < joinedBucket.length; i += 1) candidates.add(joinedBucket[i]!);
+      }
+      for (const word of words) {
+        const wordBucket = lookup.graphqlByWord.get(word);
+        if (wordBucket) {
+          for (let i = 0; i < wordBucket.length; i += 1) candidates.add(wordBucket[i]!);
+        }
+      }
+    };
+    for (const id of chunk.identifiers) addGraphqlMatches(id);
+    for (const id of chunk.enclosingSymbols) addGraphqlMatches(id);
+    for (const id of chunk.syntaxQualifiedSymbols) addGraphqlMatches(id);
+  }
+
+  return candidates;
+}
+
 function selectBestGroup(
   chunk: ReviewRelationshipChunk,
-  groups: Map<string, IndexedRelationshipGroup>,
+  lookup: RelationshipGroupLookup,
   occurrences: Map<string, Set<string>>
 ): ReviewGroupSelection | undefined {
   const evidence = normalizeChunkEvidence(chunk);
-  const candidates = [...groups.values()]
-    .map((group) => scoreChunkForGroup(chunk, evidence, group, occurrences))
-    .filter((candidate): candidate is ScoredGroup => candidate !== undefined)
-    .sort((left, right) =>
-      right.evidenceRank - left.evidenceRank ||
-      right.group.relatedChunkCount - left.group.relatedChunkCount ||
-      right.score - left.score ||
-      right.group.aliasKeys.size - left.group.aliasKeys.size ||
-      right.group.symbol.length - left.group.symbol.length ||
-      left.group.title.localeCompare(right.group.title)
-    );
+  const candidateGroups = collectCandidateGroupsForChunk(chunk, evidence, lookup);
+  const candidates: ScoredGroup[] = [];
+  for (const prepared of candidateGroups) {
+    const scored = scoreChunkForGroup(chunk, evidence, prepared, occurrences);
+    if (scored) {
+      candidates.push(scored);
+    }
+  }
+  candidates.sort((left, right) =>
+    right.evidenceRank - left.evidenceRank ||
+    right.group.relatedChunkCount - left.group.relatedChunkCount ||
+    right.score - left.score ||
+    right.group.aliasKeys.size - left.group.aliasKeys.size ||
+    right.group.symbol.length - left.group.symbol.length ||
+    left.group.title.localeCompare(right.group.title)
+  );
 
   let best = candidates[0];
 
@@ -160,9 +281,10 @@ function selectBestGroup(
 function scoreChunkForGroup(
   chunk: ReviewRelationshipChunk,
   evidence: NormalizedChunkEvidence,
-  group: IndexedRelationshipGroup,
+  prepared: PreparedRelationshipGroup,
   occurrences: Map<string, Set<string>>
 ): ScoredGroup | undefined {
+  const { group, symbolWords } = prepared;
   const renamedHere = evidence.renames.some((rename) =>
     group.renameKeys.has(rename.fromKey) &&
     group.renameKeys.has(rename.toKey)
@@ -226,7 +348,7 @@ function scoreChunkForGroup(
     const isDefinition = syntaxRole === 'declaration' || syntaxRole === 'member';
     const stableSyntaxMatchesChangedStory =
       Boolean(changedSyntaxRole) ||
-      intersects(evidence.storyWords, new Set(reviewSymbolWords(group.symbol)));
+      intersects(evidence.storyWords, symbolWords);
 
     if (stableSyntaxMatchesChangedStory) {
       const roleScore = changedSyntaxRole
@@ -288,8 +410,12 @@ function scoreChunkForGroup(
   }
 
   if (score >= minimumRelationshipScore) {
-    const symbolWords = new Set(reviewSymbolWords(group.symbol));
-    const pathOverlap = [...chunk.pathConcepts].filter((concept) => symbolWords.has(concept)).length;
+    let pathOverlap = 0;
+    for (const concept of chunk.pathConcepts) {
+      if (symbolWords.has(concept)) {
+        pathOverlap += 1;
+      }
+    }
     score += Math.min(8, pathOverlap * 3);
   }
 
@@ -311,12 +437,23 @@ function normalizedValues(values: Iterable<string>): Set<string> {
 
 function intersects(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
   const [smaller, larger] = left.size <= right.size ? [left, right] : [right, left];
-  return [...smaller].some((value) => larger.has(value));
+  for (const value of smaller) {
+    if (larger.has(value)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function intersection(left: ReadonlySet<string>, right: ReadonlySet<string>): Set<string> {
   const [smaller, larger] = left.size <= right.size ? [left, right] : [right, left];
-  return new Set([...smaller].filter((value) => larger.has(value)));
+  const result = new Set<string>();
+  for (const value of smaller) {
+    if (larger.has(value)) {
+      result.add(value);
+    }
+  }
+  return result;
 }
 
 function strongestMatchingSyntaxRole(

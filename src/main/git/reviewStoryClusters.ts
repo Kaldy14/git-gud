@@ -39,8 +39,7 @@ type GroupFacts = {
   concepts: Set<string>;
   identifiers: Set<string>;
   syntaxReferences: Set<string>;
-  storySignalCounts: Map<string, number>;
-  storyChunkCount: number;
+  qualifyingStorySignals: Set<string>;
   structuralFingerprints: Set<string>;
   symbols: Set<string>;
   symbolWords: Set<string>;
@@ -88,31 +87,11 @@ const maxStoryFiles = 25;
 
 export function clusterReviewStories(groups: ReviewStoryGroup[]): ReviewStoryCluster[] {
   const facts = new Map(groups.map((group) => [group.key, collectGroupFacts(group)]));
-  const union = new StoryUnion(groups.map((group) => group.key));
+  const union = new StoryUnion(groups);
   const edges = collectStoryEdges([...facts.values()]);
 
   for (const edge of edges) {
-    const leftKeys = union.members(edge.left);
-    const rightKeys = union.members(edge.right);
-
-    if (leftKeys.some((key) => rightKeys.includes(key))) {
-      continue;
-    }
-
-    const combinedKeys = [...leftKeys, ...rightKeys];
-    const combinedFacts = combinedKeys.map((key) => facts.get(key)!);
-    const chunkIds = new Set(combinedFacts.flatMap((entry) => entry.group.chunks.map((chunk) => chunk.id)));
-    const paths = new Set(combinedFacts.flatMap((entry) => entry.group.chunks.map((chunk) => chunk.path)));
-
-    if (
-      combinedKeys.length > maxStoryGroups ||
-      chunkIds.size > maxStoryChunks ||
-      paths.size > maxStoryFiles
-    ) {
-      continue;
-    }
-
-    union.join(edge.left, edge.right);
+    union.tryJoin(edge.left, edge.right, maxStoryGroups, maxStoryChunks, maxStoryFiles);
   }
 
   return union.groups().map((groupKeys) => ({
@@ -169,20 +148,66 @@ export function createReviewStoryTitle(groups: ReviewStoryGroup[], fallback: str
 
 function collectStoryEdges(groups: GroupFacts[]): StoryEdge[] {
   const edges: StoryEdge[] = [];
+  const eligibleIndices: number[] = [];
+  const bySignal = new Map<string, number[]>();
+  const byPath = new Map<string, number[]>();
+  const byFingerprint = new Map<string, number[]>();
+  const bySymbol = new Map<string, number[]>();
 
-  for (let leftIndex = 0; leftIndex < groups.length; leftIndex += 1) {
-    for (let rightIndex = leftIndex + 1; rightIndex < groups.length; rightIndex += 1) {
-      const left = groups[leftIndex]!;
+  const addIndex = (map: Map<string, number[]>, key: string, idx: number): void => {
+    const bucket = map.get(key);
+    if (bucket) bucket.push(idx);
+    else map.set(key, [idx]);
+  };
+
+  for (let i = 0; i < groups.length; i += 1) {
+    const group = groups[i]!;
+    if (group.group.kind === 'translations' || group.broadAcrossFeatures) {
+      continue;
+    }
+    eligibleIndices.push(i);
+    for (const signal of group.qualifyingStorySignals) addIndex(bySignal, signal, i);
+    for (const filePath of group.paths) addIndex(byPath, filePath, i);
+    for (const fp of group.structuralFingerprints) addIndex(byFingerprint, fp, i);
+    for (const sym of group.symbols) addIndex(bySymbol, sym, i);
+  }
+
+  const byReference = new Map<string, number[]>();
+  for (const idx of eligibleIndices) {
+    const group = groups[idx]!;
+    for (const id of group.identifiers) addIndex(byReference, id, idx);
+    for (const ref of group.syntaxReferences) {
+      if (!group.identifiers.has(ref)) {
+        addIndex(byReference, ref, idx);
+      }
+    }
+  }
+
+  const candidateNeighbors = new Set<number>();
+
+  for (const leftIndex of eligibleIndices) {
+    const left = groups[leftIndex]!;
+    candidateNeighbors.clear();
+
+    const addNeighbors = (bucket: number[] | undefined): void => {
+      if (!bucket) return;
+      for (let k = 0; k < bucket.length; k += 1) {
+        const rightIndex = bucket[k]!;
+        if (rightIndex > leftIndex) {
+          candidateNeighbors.add(rightIndex);
+        }
+      }
+    };
+
+    for (const signal of left.qualifyingStorySignals) addNeighbors(bySignal.get(signal));
+    for (const filePath of left.paths) addNeighbors(byPath.get(filePath));
+    for (const fp of left.structuralFingerprints) addNeighbors(byFingerprint.get(fp));
+    for (const id of left.identifiers) addNeighbors(bySymbol.get(id));
+    for (const ref of left.syntaxReferences) addNeighbors(bySymbol.get(ref));
+    for (const sym of left.symbols) addNeighbors(byReference.get(sym));
+
+    for (const rightIndex of candidateNeighbors) {
       const right = groups[rightIndex]!;
-
-      if (left.group.kind === 'translations' || right.group.kind === 'translations') {
-        continue;
-      }
-
-      if (left.broadAcrossFeatures || right.broadAcrossFeatures) {
-        continue;
-      }
-
       const sharedPaths = intersectionSize(left.paths, right.paths);
       const sharedConcepts = intersectionSize(left.concepts, right.concepts);
       const sharedIdentifiers = intersectionSize(left.identifiers, right.identifiers);
@@ -197,21 +222,28 @@ function collectStoryEdges(groups: GroupFacts[]): StoryEdge[] {
       const bothRelationships =
         left.group.kind === 'relationship' &&
         right.group.kind === 'relationship';
-      const relationshipSignalMatch = !bothRelationships ||
-        sharedStorySignals.signals.some((signal) => {
+      let relationshipSignalMatch = !bothRelationships;
+      if (bothRelationships && sharedStorySignals.signals.length > 0) {
+        const commonSymbolWords = intersection(left.symbolWords, right.symbolWords);
+        relationshipSignalMatch = sharedStorySignals.signals.some((signal) => {
           const signalWords = storySignalWords(signal);
-          const commonSymbolWords = intersection(left.symbolWords, right.symbolWords);
-
-          return signalWords.size > 1 && intersects(signalWords, new Set([
-            ...left.symbolWords,
-            ...right.symbolWords
-          ])) && (
-            [...signalWords].some((word) => !commonSymbolWords.has(word)) ||
-            [...signalWords].some((word) =>
-              !left.concepts.has(word) || !right.concepts.has(word)
-            )
-          );
+          if (signalWords.size <= 1) return false;
+          let touchesSymbol = false;
+          for (const word of signalWords) {
+            if (left.symbolWords.has(word) || right.symbolWords.has(word)) {
+              touchesSymbol = true;
+              break;
+            }
+          }
+          if (!touchesSymbol) return false;
+          for (const word of signalWords) {
+            if (!commonSymbolWords.has(word) || !left.concepts.has(word) || !right.concepts.has(word)) {
+              return true;
+            }
+          }
+          return false;
         });
+      }
       const semanticSignalsCanMerge =
         !(left.proseOnly && right.proseOnly) &&
         relationshipSignalMatch &&
@@ -329,6 +361,13 @@ function collectGroupFacts(group: ReviewStoryGroup): GroupFacts {
     }
   }
 
+  const qualifyingStorySignals = new Set<string>();
+  for (const [signal, count] of storySignalCounts) {
+    if (hasStorySignalCoverage(count, storyChunks.length)) {
+      qualifyingStorySignals.add(signal);
+    }
+  }
+
   return {
     group,
     paths: storyPaths,
@@ -339,8 +378,7 @@ function collectGroupFacts(group: ReviewStoryGroup): GroupFacts {
     ),
     identifiers,
     syntaxReferences,
-    storySignalCounts,
-    storyChunkCount: storyChunks.length,
+    qualifyingStorySignals,
     structuralFingerprints: new Set(evidenceChunks.flatMap((chunk) => chunk.structuralFingerprints)),
     symbols: normalizedValues(group.symbols),
     symbolWords: new Set(group.symbols.flatMap(reviewSymbolWords)),
@@ -367,15 +405,12 @@ function collectSharedStorySignals(
   let pairs = 0;
   const words: string[] = [];
   const signals: string[] = [];
+  const [smaller, larger] = left.qualifyingStorySignals.size <= right.qualifyingStorySignals.size
+    ? [left.qualifyingStorySignals, right.qualifyingStorySignals]
+    : [right.qualifyingStorySignals, left.qualifyingStorySignals];
 
-  for (const [signal, leftCount] of left.storySignalCounts) {
-    const rightCount = right.storySignalCounts.get(signal);
-
-    if (
-      !rightCount ||
-      !hasStorySignalCoverage(leftCount, left.storyChunkCount) ||
-      !hasStorySignalCoverage(rightCount, right.storyChunkCount)
-    ) {
+  for (const signal of smaller) {
+    if (!larger.has(signal)) {
       continue;
     }
 
@@ -407,7 +442,13 @@ function storySignalWords(signal: string): Set<string> {
 
 function intersection(left: ReadonlySet<string>, right: ReadonlySet<string>): Set<string> {
   const [smaller, larger] = left.size <= right.size ? [left, right] : [right, left];
-  return new Set([...smaller].filter((value) => larger.has(value)));
+  const result = new Set<string>();
+  for (const value of smaller) {
+    if (larger.has(value)) {
+      result.add(value);
+    }
+  }
+  return result;
 }
 
 function crossReferenceCount(left: GroupFacts, right: GroupFacts): number {
@@ -424,14 +465,21 @@ function normalizedValues(values: Iterable<string>): Set<string> {
 }
 
 function intersects(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
-  return [...left].some((value) => right.has(value));
+  const [smaller, larger] = left.size <= right.size ? [left, right] : [right, left];
+  for (const value of smaller) {
+    if (larger.has(value)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function intersectionSize(left: ReadonlySet<string>, right: ReadonlySet<string>): number {
+  const [smaller, larger] = left.size <= right.size ? [left, right] : [right, left];
   let count = 0;
 
-  for (const value of left) {
-    if (right.has(value)) {
+  for (const value of smaller) {
+    if (larger.has(value)) {
       count += 1;
     }
   }
@@ -449,12 +497,35 @@ function formatConcept(value: string): string {
         : reviewSymbolWords(value).map((word) => `${word[0]?.toUpperCase() ?? ''}${word.slice(1)}`).join(' ');
 }
 
+function unionSetSize(left: ReadonlySet<string>, right: ReadonlySet<string>): number {
+  const [smaller, larger] = left.size <= right.size ? [left, right] : [right, left];
+  let total = larger.size;
+  for (const value of smaller) {
+    if (!larger.has(value)) {
+      total += 1;
+    }
+  }
+  return total;
+}
+
 class StoryUnion {
   private readonly parent = new Map<string, string>();
+  private readonly membersByRoot = new Map<string, string[]>();
+  private readonly chunkIdsByRoot = new Map<string, Set<string>>();
+  private readonly pathsByRoot = new Map<string, Set<string>>();
 
-  constructor(keys: string[]) {
-    for (const key of keys) {
-      this.parent.set(key, key);
+  constructor(groups: ReviewStoryGroup[]) {
+    for (const group of groups) {
+      this.parent.set(group.key, group.key);
+      this.membersByRoot.set(group.key, [group.key]);
+      const chunkIds = new Set<string>();
+      const paths = new Set<string>();
+      for (const chunk of group.chunks) {
+        chunkIds.add(chunk.id);
+        paths.add(chunk.path);
+      }
+      this.chunkIdsByRoot.set(group.key, chunkIds);
+      this.pathsByRoot.set(group.key, paths);
     }
   }
 
@@ -470,30 +541,61 @@ class StoryUnion {
     return root;
   }
 
-  join(left: string, right: string): void {
+  tryJoin(
+    left: string,
+    right: string,
+    maxGroups: number,
+    maxChunks: number,
+    maxFiles: number
+  ): boolean {
     const leftRoot = this.find(left);
     const rightRoot = this.find(right);
 
-    if (leftRoot !== rightRoot) {
-      this.parent.set(rightRoot, leftRoot);
+    if (leftRoot === rightRoot) {
+      return false;
     }
-  }
 
-  members(key: string): string[] {
-    const root = this.find(key);
-    return [...this.parent.keys()].filter((candidate) => this.find(candidate) === root);
+    const leftMembers = this.membersByRoot.get(leftRoot)!;
+    const rightMembers = this.membersByRoot.get(rightRoot)!;
+    if (leftMembers.length + rightMembers.length > maxGroups) {
+      return false;
+    }
+
+    const leftChunkIds = this.chunkIdsByRoot.get(leftRoot)!;
+    const rightChunkIds = this.chunkIdsByRoot.get(rightRoot)!;
+    if (unionSetSize(leftChunkIds, rightChunkIds) > maxChunks) {
+      return false;
+    }
+
+    const leftPaths = this.pathsByRoot.get(leftRoot)!;
+    const rightPaths = this.pathsByRoot.get(rightRoot)!;
+    if (unionSetSize(leftPaths, rightPaths) > maxFiles) {
+      return false;
+    }
+
+    // Union by size into keepRoot
+    const [keepRoot, dropRoot] = leftMembers.length >= rightMembers.length
+      ? [leftRoot, rightRoot]
+      : [rightRoot, leftRoot];
+    this.parent.set(dropRoot, keepRoot);
+
+    const keepMembers = this.membersByRoot.get(keepRoot)!;
+    const dropMembers = this.membersByRoot.get(dropRoot)!;
+    keepMembers.push(...dropMembers);
+    this.membersByRoot.delete(dropRoot);
+
+    const keepChunks = this.chunkIdsByRoot.get(keepRoot)!;
+    for (const id of this.chunkIdsByRoot.get(dropRoot)!) keepChunks.add(id);
+    this.chunkIdsByRoot.delete(dropRoot);
+
+    const keepPaths = this.pathsByRoot.get(keepRoot)!;
+    for (const p of this.pathsByRoot.get(dropRoot)!) keepPaths.add(p);
+    this.pathsByRoot.delete(dropRoot);
+
+    return true;
   }
 
   groups(): string[][] {
-    const groups = new Map<string, string[]>();
-
-    for (const key of this.parent.keys()) {
-      const root = this.find(key);
-      const members = groups.get(root) ?? [];
-      members.push(key);
-      groups.set(root, members);
-    }
-
-    return [...groups.values()];
+    return [...this.membersByRoot.values()];
   }
 }

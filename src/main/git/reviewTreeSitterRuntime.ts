@@ -254,7 +254,7 @@ function createIncrementalEdit(oldContents: string, newContents: string): Edit {
   while (
     oldEnd > start &&
     newEnd > start &&
-    oldContents[oldEnd - 1] === newContents[newEnd - 1]
+    oldContents.charCodeAt(oldEnd - 1) === newContents.charCodeAt(newEnd - 1)
   ) {
     oldEnd -= 1;
     newEnd -= 1;
@@ -263,13 +263,29 @@ function createIncrementalEdit(oldContents: string, newContents: string): Edit {
   oldEnd = safeUtf16Boundary(oldContents, oldEnd);
   newEnd = safeUtf16Boundary(newContents, newEnd);
 
+  const startInfo = scanRangePosition(oldContents, 0, start, 0, 0);
+  const startIndex = Buffer.byteLength(oldContents.slice(0, start));
+  const oldEndInfo = scanRangePosition(oldContents, start, oldEnd, startInfo.row, startInfo.lineStart);
+  const newEndInfo = scanRangePosition(newContents, start, newEnd, startInfo.row, startInfo.lineStart);
+  const oldEndIndex = startIndex + Buffer.byteLength(oldContents.slice(start, oldEnd));
+  const newEndIndex = startIndex + Buffer.byteLength(newContents.slice(start, newEnd));
+
   return {
-    startIndex: Buffer.byteLength(oldContents.slice(0, start)),
-    oldEndIndex: Buffer.byteLength(oldContents.slice(0, oldEnd)),
-    newEndIndex: Buffer.byteLength(newContents.slice(0, newEnd)),
-    startPosition: pointAt(oldContents, start),
-    oldEndPosition: pointAt(oldContents, oldEnd),
-    newEndPosition: pointAt(newContents, newEnd)
+    startIndex,
+    oldEndIndex,
+    newEndIndex,
+    startPosition: {
+      row: startInfo.row,
+      column: Buffer.byteLength(oldContents.slice(startInfo.lineStart, start))
+    },
+    oldEndPosition: {
+      row: oldEndInfo.row,
+      column: Buffer.byteLength(oldContents.slice(oldEndInfo.lineStart, oldEnd))
+    },
+    newEndPosition: {
+      row: newEndInfo.row,
+      column: Buffer.byteLength(newContents.slice(newEndInfo.lineStart, newEnd))
+    }
   };
 }
 
@@ -277,7 +293,7 @@ function commonPrefixLength(left: string, right: string): number {
   const limit = Math.min(left.length, right.length);
   let index = 0;
 
-  while (index < limit && left[index] === right[index]) {
+  while (index < limit && left.charCodeAt(index) === right.charCodeAt(index)) {
     index += 1;
   }
 
@@ -305,24 +321,26 @@ function isLowSurrogate(value: number): boolean {
   return value >= 0xdc00 && value <= 0xdfff;
 }
 
-function pointAt(value: string, index: number): { row: number; column: number } {
-  const prefix = value.slice(0, index);
-  const lineStart = prefix.lastIndexOf('\n') + 1;
+function scanRangePosition(
+  value: string,
+  from: number,
+  to: number,
+  initialRow: number,
+  initialLineStart: number
+): { row: number; lineStart: number } {
+  let row = initialRow;
+  let lineStart = initialLineStart;
+  let pos = from;
 
-  return {
-    row: countNewlines(prefix),
-    column: Buffer.byteLength(prefix.slice(lineStart))
-  };
-}
-
-function countNewlines(value: string): number {
-  let count = 0;
-
-  for (const character of value) {
-    if (character === '\n') {
-      count += 1;
+  while (pos < to) {
+    const newline = value.indexOf('\n', pos);
+    if (newline === -1 || newline >= to) {
+      break;
     }
+    row += 1;
+    lineStart = newline + 1;
+    pos = lineStart;
   }
 
-  return count;
+  return { row, lineStart };
 }

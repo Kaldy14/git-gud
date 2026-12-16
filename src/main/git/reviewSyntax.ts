@@ -471,31 +471,48 @@ function normalizeNamedType(value: string): string {
 
 function structuralNodes(tree: Tree, language: ReviewSyntaxLanguage): GitReviewSyntaxNode[] {
   const ranges = new Map<string, GitReviewSyntaxNode>();
-  const pending: SyntaxNode[] = [tree.rootNode];
+  const cursor = tree.walk();
 
-  while (pending.length > 0) {
-    const node = pending.pop()!;
-    const kind = structuralNodeKind(node, language);
+  try {
+    let reachedRoot = false;
 
-    if (kind && node.endPosition.row > node.startPosition.row) {
-      const range = {
-        kind,
-        startLine: node.startPosition.row + 1,
-        endLine: node.endPosition.row + 1
-      };
-      const key = `${range.startLine}:${range.endLine}`;
-      const existing = ranges.get(key);
+    while (!reachedRoot) {
+      const startRow = cursor.startPosition.row;
+      const endRow = cursor.endPosition.row;
+      const spansMultipleLines = endRow > startRow;
 
-      if (!existing || structuralKindRank(kind) < structuralKindRank(existing.kind)) {
-        ranges.set(key, range);
+      if (spansMultipleLines && cursor.nodeIsNamed) {
+        const kind = structuralNodeKind(cursor.currentNode, language);
+
+        if (kind) {
+          const range = {
+            kind,
+            startLine: startRow + 1,
+            endLine: endRow + 1
+          };
+          const key = `${range.startLine}:${range.endLine}`;
+          const existing = ranges.get(key);
+
+          if (!existing || structuralKindRank(kind) < structuralKindRank(existing.kind)) {
+            ranges.set(key, range);
+          }
+        }
+      }
+
+      // Single-line subtrees can never contain a multi-line structural node.
+      if (spansMultipleLines && cursor.gotoFirstChild()) {
+        continue;
+      }
+
+      while (!cursor.gotoNextSibling()) {
+        if (!cursor.gotoParent()) {
+          reachedRoot = true;
+          break;
+        }
       }
     }
-
-    for (const child of node.namedChildren) {
-      if (child) {
-        pending.push(child);
-      }
-    }
+  } finally {
+    cursor.delete();
   }
 
   return [...ranges.values()].sort((left, right) =>

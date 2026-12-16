@@ -22,28 +22,50 @@ export function syntaxIdentifiersForLines(
   lines: readonly number[],
   language: ReviewSyntaxLanguage
 ): ReviewSyntaxIdentifier[] {
+  const positiveLines = new Set<number>();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (line > 0) {
+      positiveLines.add(line);
+    }
+  }
+
+  if (positiveLines.size === 0) {
+    return [];
+  }
+
   const identifiers = new Map<string, ReviewSyntaxIdentifier>();
   const nodeTypes = language === 'graphql' ? ['name'] : codeIdentifierTypes;
   const queriedRoles = queryRolesForTree(tree, language);
+  const nonCodeCache = new Map<number, boolean>();
+  const scopeCache = new Map<number, string | undefined>();
+  const sortedLines = [...positiveLines].sort((a, b) => a - b);
 
-  for (const line of new Set(lines)) {
-    if (line <= 0) {
-      continue;
+  // Coalesce nearby lines into contiguous ranges to minimize WASM descendantsOfType crossings.
+  let rangeIndex = 0;
+  while (rangeIndex < sortedLines.length) {
+    const startLine = sortedLines[rangeIndex]!;
+    let endLine = startLine;
+    rangeIndex += 1;
+    while (rangeIndex < sortedLines.length && sortedLines[rangeIndex]! <= endLine + 4) {
+      endLine = sortedLines[rangeIndex]!;
+      rangeIndex += 1;
     }
 
     const nodes = tree.rootNode.descendantsOfType(
       nodeTypes,
-      { row: line - 1, column: 0 },
-      { row: line - 1, column: Number.MAX_SAFE_INTEGER }
+      { row: startLine - 1, column: 0 },
+      { row: endLine - 1, column: Number.MAX_SAFE_INTEGER }
     );
 
-    for (const node of nodes) {
-      if (!node || node.startPosition.row !== line - 1 || hasNonCodeAncestor(node)) {
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      if (!node || !positiveLines.has(node.startPosition.row + 1) || hasNonCodeAncestorCached(node, nonCodeCache)) {
         continue;
       }
 
       const role = queriedRoles.get(node.id) ?? identifierRole(node, language);
-      const scope = syntaxScope(node, language);
+      const scope = syntaxScopeCached(node, language, scopeCache);
       const qualifiedName = qualifiedIdentifierName(node, role, scope, language);
       const identifier = {
         name: node.text,
@@ -229,21 +251,37 @@ function graphqlIdentifierRole(node: SyntaxNode): ReviewSyntaxIdentifierRole {
   return 'reference';
 }
 
-function syntaxScope(node: SyntaxNode, language: ReviewSyntaxLanguage): string | undefined {
-  const names: string[] = [];
-  let current = node.parent;
+function syntaxScopeCached(
+  node: SyntaxNode,
+  language: ReviewSyntaxLanguage,
+  cache: Map<number, string | undefined>
+): string | undefined {
+  const parent = node.parent;
+  if (!parent) {
+    return undefined;
+  }
+  return nodeScopeChain(parent, language, cache);
+}
 
-  while (current) {
-    const name = syntaxOwnerName(current, language);
-
-    if (name) {
-      names.push(name);
-    }
-
-    current = current.parent;
+function nodeScopeChain(
+  node: SyntaxNode,
+  language: ReviewSyntaxLanguage,
+  cache: Map<number, string | undefined>
+): string | undefined {
+  const cached = cache.get(node.id);
+  if (cached !== undefined || cache.has(node.id)) {
+    return cached;
   }
 
-  return names.reverse().join('.') || undefined;
+  const parentScope = node.parent ? nodeScopeChain(node.parent, language, cache) : undefined;
+  const ownName = syntaxOwnerName(node, language);
+  const result = ownName
+    ? parentScope
+      ? `${parentScope}.${ownName}`
+      : ownName
+    : parentScope;
+  cache.set(node.id, result);
+  return result;
 }
 
 function syntaxOwnerName(node: SyntaxNode, language: ReviewSyntaxLanguage): string | undefined {
@@ -313,18 +351,22 @@ function hasAncestor(node: SyntaxNode, types: ReadonlySet<string>): boolean {
   return false;
 }
 
-function hasNonCodeAncestor(node: SyntaxNode): boolean {
-  let current: SyntaxNode | null = node;
-
-  while (current) {
-    if (nonCodeNodes.has(current.type)) {
-      return true;
-    }
-
-    current = current.parent;
+function hasNonCodeAncestorCached(
+  node: SyntaxNode,
+  cache: Map<number, boolean>
+): boolean {
+  const cached = cache.get(node.id);
+  if (cached !== undefined) {
+    return cached;
   }
-
-  return false;
+  if (nonCodeNodes.has(node.type)) {
+    cache.set(node.id, true);
+    return true;
+  }
+  const parent = node.parent;
+  const result = parent ? hasNonCodeAncestorCached(parent, cache) : false;
+  cache.set(node.id, result);
+  return result;
 }
 
 function identifierRoleRank(role: ReviewSyntaxIdentifierRole): number {

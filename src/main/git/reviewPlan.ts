@@ -22,7 +22,7 @@ import {
   extractEnclosingDeclarationSymbols
 } from './reviewCodeRelationships';
 import {
-  extractGraphqlOwnerAtLine,
+  createGraphqlOwnerScanner,
   extractGraphqlReviewFacts,
   isGraphqlReviewPath
 } from './reviewGraphqlRelationships';
@@ -178,6 +178,13 @@ function parseReviewPatch(input: ReviewPatchInput): ParsedReviewChunk[] {
   const fileHeader = lines.slice(0, firstHunkIndex);
   const chunks: ParsedReviewChunk[] = [];
   const chunkIdOccurrences = new Map<string, number>();
+  const graphqlFile = isGraphqlReviewPath(input.path);
+  const oldGraphqlOwnerScanner = graphqlFile && input.fileContext
+    ? createGraphqlOwnerScanner(input.fileContext.oldContents)
+    : undefined;
+  const newGraphqlOwnerScanner = graphqlFile && input.fileContext
+    ? createGraphqlOwnerScanner(input.fileContext.newContents)
+    : undefined;
   let hunkStart = firstHunkIndex;
   let hunkOrdinal = 0;
 
@@ -226,13 +233,13 @@ function parseReviewPatch(input: ReviewPatchInput): ParsedReviewChunk[] {
       (trustedSyntax ? reviewStructureContextName(syntaxHunk) : undefined);
     const oldStartLine = parseOldStartLine(header);
     const startLine = parseNewStartLine(header);
-    const graphqlOwnerContext = input.fileContext && isGraphqlReviewPath(input.path)
+    const graphqlOwnerContext = oldGraphqlOwnerScanner && newGraphqlOwnerScanner
       ? {
-          oldOwner: extractGraphqlOwnerAtLine(input.fileContext.oldContents, oldStartLine),
-          newOwner: extractGraphqlOwnerAtLine(input.fileContext.newContents, startLine)
+          oldOwner: oldGraphqlOwnerScanner.ownerAtLine(oldStartLine),
+          newOwner: newGraphqlOwnerScanner.ownerAtLine(startLine)
         }
       : undefined;
-    const graphqlFacts = isGraphqlReviewPath(input.path)
+    const graphqlFacts = graphqlFile
       ? extractGraphqlReviewFacts(bodyLines, functionContext, graphqlOwnerContext)
       : { symbols: [], qualifiedSymbols: [] };
     const newIdentifiers = trustedSyntax
@@ -766,8 +773,12 @@ function splitPatchLines(patch: string): string[] {
 }
 
 function findNextHunkIndex(lines: string[], startIndex: number): number {
-  const nextIndex = lines.findIndex((line, index) => index >= startIndex && line.startsWith('@@'));
-  return nextIndex === -1 ? lines.length : nextIndex;
+  for (let index = startIndex; index < lines.length; index += 1) {
+    if (lines[index]!.startsWith('@@')) {
+      return index;
+    }
+  }
+  return lines.length;
 }
 
 function isAdditionLine(line: string): boolean {

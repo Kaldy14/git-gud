@@ -191,36 +191,78 @@ export function extractStructuredLiteralStorySignals(value: string): Set<string>
   return signals;
 }
 
+type PreparedRenameIdentifier = {
+  raw: string;
+  key: string;
+  words: readonly string[];
+  wordSet: ReadonlySet<string>;
+};
+
 export function extractReviewRenameCandidates(
   deletedIdentifiers: ReadonlySet<string>,
   addedIdentifiers: ReadonlySet<string>
 ): ReviewRenameCandidate[] {
+  if (deletedIdentifiers.size === 0 || addedIdentifiers.size === 0) {
+    return [];
+  }
+
+  const preparedAdded: PreparedRenameIdentifier[] = [];
+  const addedByWord = new Map<string, PreparedRenameIdentifier[]>();
+
+  for (const raw of addedIdentifiers) {
+    const words = cachedReviewSymbolWords(raw);
+    if (words.length === 0) continue;
+    const key = words.join(':');
+    const wordSet = new Set(words);
+    const entry: PreparedRenameIdentifier = { raw, key, words, wordSet };
+    preparedAdded.push(entry);
+    for (const word of wordSet) {
+      const bucket = addedByWord.get(word);
+      if (bucket) {
+        bucket.push(entry);
+      } else {
+        addedByWord.set(word, [entry]);
+      }
+    }
+  }
+
   const candidates: ReviewRenameCandidate[] = [];
 
   for (const from of deletedIdentifiers) {
-    for (const to of addedIdentifiers) {
-      const fromKey = normalizeReviewSymbol(from);
-      const toKey = normalizeReviewSymbol(to);
-      const fromWords = reviewSymbolWords(from);
-      const toWords = reviewSymbolWords(to);
+    const fromWords = cachedReviewSymbolWords(from);
+    if (fromWords.length === 0) continue;
+    const fromKey = fromWords.join(':');
+    const fromWordSet = new Set(fromWords);
 
-      if (!fromKey || !toKey || fromKey === toKey) {
+    // score >= 0.5 mathematically requires sharing at least one word (since max without shared words is 0.1).
+    const matchedAdded = new Set<PreparedRenameIdentifier>();
+    for (const word of fromWordSet) {
+      const bucket = addedByWord.get(word);
+      if (!bucket) continue;
+      for (let i = 0; i < bucket.length; i += 1) {
+        matchedAdded.add(bucket[i]!);
+      }
+    }
+
+    const fromLast = fromWords[fromWords.length - 1];
+    for (const target of matchedAdded) {
+      if (fromKey === target.key) {
         continue;
       }
 
       if (
         fromWords.length > 1 &&
-        toWords.length > 1 &&
-        fromWords.at(-1) !== toWords.at(-1) &&
-        !isSymbolWordExtension(fromWords, toWords)
+        target.words.length > 1 &&
+        fromLast !== target.words[target.words.length - 1] &&
+        !isSymbolWordExtension(fromWords, target.words)
       ) {
         continue;
       }
 
-      const score = reviewSymbolSimilarity(from, to);
+      const score = reviewSymbolSimilarityFromWords(fromWords, fromWordSet, target.words, target.wordSet);
 
       if (score >= 0.5) {
-        candidates.push({ from, to, score });
+        candidates.push({ from, to: target.raw, score });
       }
     }
   }
@@ -233,68 +275,131 @@ export function extractReviewRenameCandidates(
   );
 }
 
-function isSymbolWordExtension(left: string[], right: string[]): boolean {
+function isSymbolWordExtension(left: readonly string[], right: readonly string[]): boolean {
   const shorter = left.length <= right.length ? left : right;
   const longer = left.length <= right.length ? right : left;
 
-  return shorter.length < longer.length &&
-    shorter.every((word, index) => word === longer[index]);
+  if (shorter.length >= longer.length) {
+    return false;
+  }
+
+  for (let index = 0; index < shorter.length; index += 1) {
+    if (shorter[index] !== longer[index]) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
-export function normalizeReviewSymbol(value: string): string {
-  return reviewSymbolWords(value).join(':');
-}
+const MAX_SYMBOL_WORD_CACHE = 8192;
+const symbolWordCache = new Map<string, readonly string[]>();
 
-export function reviewSymbolWords(value: string): string[] {
-  return value
+function cachedReviewSymbolWords(value: string): readonly string[] {
+  const cached = symbolWordCache.get(value);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const words = value
     .replace(/([a-z\d])([A-Z])/g, '$1 $2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .split(/[^A-Za-z\d]+/)
     .filter(Boolean)
     .map((word) => word.toLowerCase());
+  if (symbolWordCache.size >= MAX_SYMBOL_WORD_CACHE) {
+    symbolWordCache.clear();
+  }
+  symbolWordCache.set(value, words);
+  return words;
 }
 
-export function reviewSymbolSimilarity(left: string, right: string): number {
-  const leftWords = reviewSymbolWords(left);
-  const rightWords = reviewSymbolWords(right);
+export function normalizeReviewSymbol(value: string): string {
+  return cachedReviewSymbolWords(value).join(':');
+}
 
-  if (leftWords.length === 0 || rightWords.length === 0) {
-    return 0;
+export function reviewSymbolWords(value: string): string[] {
+  return [...cachedReviewSymbolWords(value)];
+}
+
+function reviewSymbolSimilarityFromWords(
+  leftWords: readonly string[],
+  leftSet: ReadonlySet<string>,
+  rightWords: readonly string[],
+  rightSet: ReadonlySet<string>
+): number {
+  let sharedCount = 0;
+  const [smaller, larger] = leftSet.size <= rightSet.size ? [leftSet, rightSet] : [rightSet, leftSet];
+  for (const word of smaller) {
+    if (larger.has(word)) {
+      sharedCount += 1;
+    }
   }
-
-  const leftSet = new Set(leftWords);
-  const rightSet = new Set(rightWords);
-  const sharedCount = [...leftSet].filter((word) => rightSet.has(word)).length;
   const longestSize = Math.max(leftSet.size, rightSet.size);
   const shortestSize = Math.min(leftSet.size, rightSet.size);
   const coverage = sharedCount / longestSize;
   const containment = sharedCount / shortestSize;
   const sameFirst = leftWords[0] === rightWords[0];
-  const sameLast = leftWords.at(-1) === rightWords.at(-1);
+  const sameLast = leftWords[leftWords.length - 1] === rightWords[rightWords.length - 1];
 
   return Math.min(1, coverage * 0.7 + containment * 0.2 + (sameFirst ? 0.05 : 0) + (sameLast ? 0.05 : 0));
 }
 
-export function codeMatchesGraphqlSymbol(codeSymbol: string, graphqlSymbol: string): boolean {
-  const codeWords = reviewSymbolWords(codeSymbol);
-  const graphqlWords = reviewSymbolWords(graphqlSymbol);
+export function reviewSymbolSimilarity(left: string, right: string): number {
+  const leftWords = cachedReviewSymbolWords(left);
+  const rightWords = cachedReviewSymbolWords(right);
 
-  if (codeWords.join('') === graphqlWords.join('')) {
+  if (leftWords.length === 0 || rightWords.length === 0) {
+    return 0;
+  }
+
+  return reviewSymbolSimilarityFromWords(leftWords, new Set(leftWords), rightWords, new Set(rightWords));
+}
+
+export function codeMatchesGraphqlSymbol(codeSymbol: string, graphqlSymbol: string): boolean {
+  const codeWords = cachedReviewSymbolWords(codeSymbol);
+  const graphqlWords = cachedReviewSymbolWords(graphqlSymbol);
+  const graphqlJoined = graphqlWords.join('');
+
+  if (codeWords.join('') === graphqlJoined) {
     return true;
   }
 
-  if (graphqlWords.join('').length < 6 || graphqlWords.length > codeWords.length) {
+  if (graphqlJoined.length < 6 || graphqlWords.length > codeWords.length) {
     return false;
   }
 
   for (let start = 0; start <= codeWords.length - graphqlWords.length; start += 1) {
-    if (!graphqlWords.every((word, offset) => codeWords[start + offset] === word)) {
+    let matched = true;
+    for (let offset = 0; offset < graphqlWords.length; offset += 1) {
+      if (codeWords[start + offset] !== graphqlWords[offset]) {
+        matched = false;
+        break;
+      }
+    }
+    if (!matched) {
       continue;
     }
 
-    const extraWords = [...codeWords.slice(0, start), ...codeWords.slice(start + graphqlWords.length)];
-
-    if (extraWords.length <= 1 || extraWords.every((word) => graphqlWrapperWords.has(word))) {
+    const extraCount = codeWords.length - graphqlWords.length;
+    if (extraCount <= 1) {
+      return true;
+    }
+    let allWrappers = true;
+    for (let i = 0; i < start; i += 1) {
+      if (!graphqlWrapperWords.has(codeWords[i]!)) {
+        allWrappers = false;
+        break;
+      }
+    }
+    if (allWrappers) {
+      for (let i = start + graphqlWords.length; i < codeWords.length; i += 1) {
+        if (!graphqlWrapperWords.has(codeWords[i]!)) {
+          allWrappers = false;
+          break;
+        }
+      }
+    }
+    if (allWrappers) {
       return true;
     }
   }

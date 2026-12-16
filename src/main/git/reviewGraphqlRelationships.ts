@@ -76,25 +76,51 @@ export function extractGraphqlReviewFacts(
   return { symbols: [...symbols], qualifiedSymbols: [...qualifiedSymbols] };
 }
 
-export function extractGraphqlOwnerAtLine(contents: string, lineNumber: number): string | undefined {
-  const owners: Array<{ depth: number; symbol: string }> = [];
+export type GraphqlOwnerScanner = {
+  ownerAtLine: (lineNumber: number) => string | undefined;
+};
+
+export function createGraphqlOwnerScanner(contents: string): GraphqlOwnerScanner {
+  const lines = contents.split(/\r?\n/);
+  let owners: Array<{ depth: number; symbol: string }> = [];
   let depth = 0;
+  let scannedCount = 0;
 
-  for (const line of contents.split(/\r?\n/).slice(0, Math.max(0, lineNumber - 1))) {
-    const ownerMatch = graphqlOwnerPattern.exec(line.trim());
-
-    if (ownerMatch?.[1] && line.includes('{')) {
-      owners.push({ depth: depth + braceDelta(line), symbol: canonicalGraphqlSymbol(ownerMatch[1]) });
+  const advanceTo = (limit: number): string | undefined => {
+    const target = Math.min(lines.length, Math.max(0, limit));
+    if (target < scannedCount) {
+      owners = [];
+      depth = 0;
+      scannedCount = 0;
     }
 
-    depth += braceDelta(line);
+    for (; scannedCount < target; scannedCount += 1) {
+      const line = lines[scannedCount]!;
+      const delta = braceDelta(line);
+      if (line.includes('{')) {
+        const ownerMatch = graphqlOwnerPattern.exec(line.trim());
+        if (ownerMatch?.[1]) {
+          owners.push({ depth: depth + delta, symbol: canonicalGraphqlSymbol(ownerMatch[1]) });
+        }
+      }
 
-    while (owners.length > 0 && depth < owners.at(-1)!.depth) {
-      owners.pop();
+      depth += delta;
+
+      while (owners.length > 0 && depth < owners[owners.length - 1]!.depth) {
+        owners.pop();
+      }
     }
-  }
 
-  return owners.at(-1)?.symbol;
+    return owners.length > 0 ? owners[owners.length - 1]!.symbol : undefined;
+  };
+
+  return {
+    ownerAtLine: (lineNumber: number) => advanceTo(lineNumber - 1)
+  };
+}
+
+export function extractGraphqlOwnerAtLine(contents: string, lineNumber: number): string | undefined {
+  return createGraphqlOwnerScanner(contents).ownerAtLine(lineNumber);
 }
 
 function canonicalGraphqlSymbol(value: string): string {
