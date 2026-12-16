@@ -334,16 +334,16 @@ export function registerIpcHandlers(
 
   reviewGuideManager.setOnReady(async ({ repoPath, plan, guide }) => {
     try {
+      if (BrowserWindow.getFocusedWindow() || !Notification.isSupported()) {
+        return;
+      }
+
       const isCurrent = repoPath.startsWith('github://')
         ? githubPullRequestReviewPlans.has(plan)
         : (await loadReviewPlan(getOpenRepositoryTab(repoPath), plan.target)).sourceFingerprint ===
           guide.sourceFingerprint;
 
-      if (
-        !isCurrent ||
-        BrowserWindow.getFocusedWindow() ||
-        !Notification.isSupported()
-      ) {
+      if (!isCurrent || BrowserWindow.getFocusedWindow()) {
         return;
       }
 

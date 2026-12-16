@@ -157,23 +157,74 @@ export async function loadReviewPlan(tab: DetailTab, target: GitReviewTarget): P
   if (target.kind === 'commit') {
     const detail = await loadCommitDetail(tab, target.sha);
     const canonicalTarget: GitReviewTarget = { kind: 'commit', sha: detail.sha };
-    const loadedPatches = await mapWithConcurrency(detail.files, 6, async (file): Promise<ReviewPatchInput> => {
-      const diff = await loadFileDiff(tab, {
-        kind: 'commit',
-        sha: detail.sha,
-        path: file.path,
-        originalPath: file.originalPath
-      });
-      const fileContext = diff.omittedReason
-        ? undefined
-        : await loadCommitReviewFileContext(
-            tab.path,
-            detail.sha,
-            detail.parentShas[0],
-            file,
-            env
-          );
-      const input: ReviewPatchInput = {
+    const [binaryPaths, bulkDiffs] = await Promise.all([
+      loadBulkBinaryPaths(
+        tab.path,
+        ['show', '--format=', '--first-parent', '--diff-merges=first-parent', '--numstat', '-z', '--find-renames', '--find-copies', detail.sha],
+        env
+      ),
+      loadBulkDiffSections(
+        tab.path,
+        ['-c', 'core.quotepath=false', 'show', '--format=', '--first-parent', '--diff-merges=first-parent', '--patch', '--src-prefix=a/', '--dst-prefix=b/', '--find-renames', '--find-copies', detail.sha],
+        detail.files,
+        env
+      )
+    ]);
+    const diffs = await mapWithConcurrency(detail.files, 6, async (file): Promise<GitFileDiff> => {
+      assertDiffPathsAreSafe(file.path, file.originalPath);
+      if (binaryPaths?.has(file.path)) {
+        return createOmittedDiff(tab.path, file.path, file.originalPath, 'commit', 'binary');
+      }
+      const bulkPatch = bulkDiffs?.get(file.path);
+      if (bulkPatch !== undefined) {
+        if (Buffer.byteLength(bulkPatch) > MAX_DIFF_OUTPUT_BYTES) {
+          return createOmittedDiff(tab.path, file.path, file.originalPath, 'commit', 'too-large');
+        }
+        return {
+          repoPath: tab.path,
+          path: file.path,
+          originalPath: file.originalPath,
+          mode: 'commit',
+          patch: bulkPatch,
+          isBinary: false,
+          loadedAt: new Date().toISOString()
+        };
+      }
+      return loadCommitFileDiff(
+        tab.path,
+        { kind: 'commit', sha: detail.sha, path: file.path, originalPath: file.originalPath },
+        env,
+        binaryPaths ? { knownBinary: binaryPaths.has(file.path) } : undefined
+      );
+    });
+    const parentSha = detail.parentShas[0];
+    const objectSpecs: string[] = [];
+    for (let i = 0; i < detail.files.length; i += 1) {
+      const file = detail.files[i];
+      if (diffs[i].omittedReason) continue;
+      if (file.status !== 'added' && parentSha) {
+        objectSpecs.push(`${parentSha}:${file.originalPath ?? file.path}`);
+      }
+      if (file.status !== 'deleted') {
+        objectSpecs.push(`${detail.sha}:${file.path}`);
+      }
+    }
+    const gitObjects = await loadGitObjectTextsBatch(tab.path, objectSpecs, env);
+    const loadedPatches: ReviewPatchInput[] = detail.files.map((file, index) => {
+      const diff = diffs[index];
+      let fileContext: ReviewPatchInput['fileContext'];
+      if (!diff.omittedReason) {
+        const oldContents = file.status === 'added' || !parentSha
+          ? ''
+          : gitObjects.get(`${parentSha}:${file.originalPath ?? file.path}`);
+        const newContents = file.status === 'deleted'
+          ? ''
+          : gitObjects.get(`${detail.sha}:${file.path}`);
+        if (oldContents !== undefined && newContents !== undefined) {
+          fileContext = { oldContents, newContents };
+        }
+      }
+      return {
         path: file.path,
         originalPath: file.originalPath,
         status: file.status,
@@ -181,8 +232,6 @@ export async function loadReviewPlan(tab: DetailTab, target: GitReviewTarget): P
         diff,
         fileContext
       };
-
-      return input;
     });
     const patches = await mapWithConcurrency(
       limitReviewPatchPayload(loadedPatches),
@@ -196,8 +245,40 @@ export async function loadReviewPlan(tab: DetailTab, target: GitReviewTarget): P
   if (target.kind === 'branch') {
     const range = await resolveBranchReviewRange(tab.path, target.name, env);
     const files = await loadCommitRangeFiles(tab.path, range.baseSha, range.headSha, env);
-    const loadedPatches = await mapWithConcurrency(files, 6, async (file): Promise<ReviewPatchInput> => {
-      const diff = await loadCommitRangeFileDiff(
+    const [binaryPaths, bulkDiffs] = await Promise.all([
+      loadBulkBinaryPaths(
+        tab.path,
+        ['diff', '--numstat', '-z', '--find-renames', '--find-copies', range.baseSha, range.headSha],
+        env
+      ),
+      loadBulkDiffSections(
+        tab.path,
+        ['-c', 'core.quotepath=false', 'diff', '--patch', '--src-prefix=a/', '--dst-prefix=b/', '--find-renames', '--find-copies', range.baseSha, range.headSha],
+        files,
+        env
+      )
+    ]);
+    const diffs = await mapWithConcurrency(files, 6, async (file): Promise<GitFileDiff> => {
+      assertDiffPathsAreSafe(file.path, file.originalPath);
+      if (binaryPaths?.has(file.path)) {
+        return createOmittedDiff(tab.path, file.path, file.originalPath, 'selection', 'binary');
+      }
+      const bulkPatch = bulkDiffs?.get(file.path);
+      if (bulkPatch !== undefined) {
+        if (Buffer.byteLength(bulkPatch) > MAX_DIFF_OUTPUT_BYTES) {
+          return createOmittedDiff(tab.path, file.path, file.originalPath, 'selection', 'too-large');
+        }
+        return {
+          repoPath: tab.path,
+          path: file.path,
+          originalPath: file.originalPath,
+          mode: 'selection',
+          patch: bulkPatch,
+          isBinary: false,
+          loadedAt: new Date().toISOString()
+        };
+      }
+      return loadCommitRangeFileDiff(
         tab.path,
         {
           kind: 'selection',
@@ -208,10 +289,33 @@ export async function loadReviewPlan(tab: DetailTab, target: GitReviewTarget): P
         range,
         env
       );
-      const fileContext = diff.omittedReason
-        ? undefined
-        : await loadCommitReviewFileContext(tab.path, range.headSha, range.baseSha, file, env);
-
+    });
+    const objectSpecs: string[] = [];
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      if (diffs[i].omittedReason) continue;
+      if (file.status !== 'added') {
+        objectSpecs.push(`${range.baseSha}:${file.originalPath ?? file.path}`);
+      }
+      if (file.status !== 'deleted') {
+        objectSpecs.push(`${range.headSha}:${file.path}`);
+      }
+    }
+    const gitObjects = await loadGitObjectTextsBatch(tab.path, objectSpecs, env);
+    const loadedPatches: ReviewPatchInput[] = files.map((file, index) => {
+      const diff = diffs[index];
+      let fileContext: ReviewPatchInput['fileContext'];
+      if (!diff.omittedReason) {
+        const oldContents = file.status === 'added'
+          ? ''
+          : gitObjects.get(`${range.baseSha}:${file.originalPath ?? file.path}`);
+        const newContents = file.status === 'deleted'
+          ? ''
+          : gitObjects.get(`${range.headSha}:${file.path}`);
+        if (oldContents !== undefined && newContents !== undefined) {
+          fileContext = { oldContents, newContents };
+        }
+      }
       return {
         path: file.path,
         originalPath: file.originalPath,
@@ -254,26 +358,130 @@ export async function loadReviewPlan(tab: DetailTab, target: GitReviewTarget): P
 
     return sources.map((source) => ({ file, ...source }));
   });
-  const loadedPatches = await mapWithConcurrency(
-    requests,
-    6,
-    async ({ file, staged, source }): Promise<ReviewPatchInput> => {
-      const diff = await loadWipFileDiff(tab.path, { kind: 'wip', path: file.path, staged }, env, file);
-      const fileContext = diff.omittedReason
-        ? undefined
-        : await loadWipReviewFileContext(tab.path, file, staged, env);
-      const input: ReviewPatchInput = {
-        path: file.path,
-        originalPath: file.originalPath,
-        status: staged ? file.indexStatus : file.worktreeStatus,
-        source,
-        diff,
-        fileContext
-      };
+  const stagedFiles = requests.filter((req) => req.staged).map((req) => req.file);
+  const trackedUnstagedFiles = requests
+    .filter((req) => !req.staged && req.file.status !== 'untracked')
+    .map((req) => req.file);
+  const [stagedBinaryPaths, stagedBulkDiffs, unstagedBinaryPaths, unstagedBulkDiffs] = await Promise.all([
+    stagedFiles.length > 0
+      ? loadBulkBinaryPaths(tab.path, ['diff', '--cached', '--numstat', '-z', '--find-renames', '--find-copies'], env)
+      : Promise.resolve(undefined),
+    stagedFiles.length > 0
+      ? loadBulkDiffSections(
+          tab.path,
+          ['-c', 'core.quotepath=false', 'diff', '--cached', '--patch', '--src-prefix=a/', '--dst-prefix=b/', '--find-renames', '--find-copies'],
+          stagedFiles,
+          env
+        )
+      : Promise.resolve(undefined),
+    trackedUnstagedFiles.length > 0
+      ? loadBulkBinaryPaths(tab.path, ['diff', '--numstat', '-z', '--find-renames', '--find-copies'], env)
+      : Promise.resolve(undefined),
+    trackedUnstagedFiles.length > 0
+      ? loadBulkDiffSections(
+          tab.path,
+          ['-c', 'core.quotepath=false', 'diff', '--patch', '--src-prefix=a/', '--dst-prefix=b/', '--find-renames', '--find-copies'],
+          trackedUnstagedFiles,
+          env
+        )
+      : Promise.resolve(undefined)
+  ]);
 
-      return input;
+  const diffs = await mapWithConcurrency(requests, 6, async ({ file, staged }): Promise<GitFileDiff> => {
+    assertSafeRelativePath(file.path);
+    assertDiffPathsAreSafe(file.path, file.originalPath);
+    const mode = staged ? 'wip-staged' : 'wip-unstaged';
+    if (staged || file.status !== 'untracked') {
+      const binaryPaths = staged ? stagedBinaryPaths : unstagedBinaryPaths;
+      const bulkDiffs = staged ? stagedBulkDiffs : unstagedBulkDiffs;
+      if (binaryPaths?.has(file.path)) {
+        return createOmittedDiff(tab.path, file.path, file.originalPath, mode, 'binary');
+      }
+      const bulkPatch = bulkDiffs?.get(file.path);
+      if (bulkPatch !== undefined) {
+        if (Buffer.byteLength(bulkPatch) > MAX_DIFF_OUTPUT_BYTES) {
+          return createOmittedDiff(tab.path, file.path, file.originalPath, mode, 'too-large');
+        }
+        return {
+          repoPath: tab.path,
+          path: file.path,
+          originalPath: file.originalPath,
+          mode,
+          patch: bulkPatch,
+          isBinary: false,
+          loadedAt: new Date().toISOString()
+        };
+      }
     }
-  );
+    return loadWipFileDiff(
+      tab.path,
+      { kind: 'wip', path: file.path, staged },
+      env,
+      file,
+      {
+        includeStageablePatch: false,
+        knownBinary: staged
+          ? stagedBinaryPaths?.has(file.path)
+          : file.status !== 'untracked'
+            ? unstagedBinaryPaths?.has(file.path)
+            : undefined
+      }
+    );
+  });
+
+  const objectSpecs: string[] = [];
+  const worktreePaths = new Set<string>();
+  for (let i = 0; i < requests.length; i += 1) {
+    if (diffs[i].omittedReason) continue;
+    const { file, staged } = requests[i];
+    const fileStatus = staged ? file.indexStatus : file.worktreeStatus;
+    if (fileStatus !== 'added' && fileStatus !== 'untracked') {
+      objectSpecs.push(staged ? `HEAD:${file.originalPath ?? file.path}` : `:${file.path}`);
+    }
+    if (fileStatus !== 'deleted') {
+      if (staged) {
+        objectSpecs.push(`:${file.path}`);
+      } else {
+        worktreePaths.add(file.path);
+      }
+    }
+  }
+  const worktreePathList = [...worktreePaths];
+  const [gitObjects, worktreeTexts] = await Promise.all([
+    loadGitObjectTextsBatch(tab.path, objectSpecs, env),
+    mapWithConcurrency(worktreePathList, 12, (filePath) => loadWorktreeText(tab.path, filePath))
+  ]);
+  const worktreeTextByPath = new Map<string, string | undefined>();
+  for (let i = 0; i < worktreePathList.length; i += 1) {
+    worktreeTextByPath.set(worktreePathList[i], worktreeTexts[i]);
+  }
+
+  const loadedPatches: ReviewPatchInput[] = requests.map(({ file, staged, source }, index) => {
+    const diff = diffs[index];
+    const fileStatus = staged ? file.indexStatus : file.worktreeStatus;
+    let fileContext: ReviewPatchInput['fileContext'];
+    if (!diff.omittedReason) {
+      const oldContents = fileStatus === 'added' || fileStatus === 'untracked'
+        ? ''
+        : gitObjects.get(staged ? `HEAD:${file.originalPath ?? file.path}` : `:${file.path}`);
+      const newContents = fileStatus === 'deleted'
+        ? ''
+        : staged
+          ? gitObjects.get(`:${file.path}`)
+          : worktreeTextByPath.get(file.path);
+      if (oldContents !== undefined && newContents !== undefined) {
+        fileContext = { oldContents, newContents };
+      }
+    }
+    return {
+      path: file.path,
+      originalPath: file.originalPath,
+      status: fileStatus,
+      source,
+      diff,
+      fileContext
+    };
+  });
   const patches = await mapWithConcurrency(
     limitReviewPatchPayload(loadedPatches),
     6,
@@ -628,10 +836,13 @@ async function resolveCommitSelection(
   env: NodeJS.ProcessEnv | undefined
 ): Promise<ResolvedCommitSelection> {
   assertValidCommitSelection(shas);
-  const metadata = await Promise.all(shas.map((sha) => loadCommitMetadata(repoPath, sha, env)));
+  if (new Set(shas).size !== shas.length) {
+    throw new Error('Commit selection must not contain duplicates.');
+  }
+  const metadata = await loadCommitMetadataBatch(repoPath, shas, env);
   const canonicalShas = metadata.map((commit) => commit.sha);
 
-  if (new Set(canonicalShas).size !== canonicalShas.length) {
+  if (canonicalShas.length !== shas.length || new Set(canonicalShas).size !== canonicalShas.length) {
     throw new Error('Commit selection must not contain duplicates.');
   }
 
@@ -749,54 +960,75 @@ function combineSelectionFiles(fileGroups: GitFileChangeDetail[][]): GitFileChan
   return [...filesByPath.values()].sort((left, right) => left.path.localeCompare(right.path));
 }
 
+const COMMIT_METADATA_FORMAT =
+  '--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%B%x00%(trailers:key=Co-Authored-By,valueonly,separator=%x1e)';
+const COMMIT_METADATA_FIELD_COUNT = 10;
+
+function parseCommitMetadataRecord(tokens: readonly string[], offset: number, requestedSha: string): CommitMetadata {
+  const fullSha = tokens[offset];
+
+  if (!fullSha) {
+    throw new Error(`Commit ${requestedSha} was not found.`);
+  }
+
+  const message = (tokens[offset + 8] ?? '').trimEnd();
+  const [subject = '(no subject)', ...bodyLines] = message.split('\n');
+  const body = bodyLines.join('\n').trim();
+  const coAuthors = parseCoAuthors(tokens[offset + 9] ?? '');
+
+  return {
+    sha: fullSha,
+    parentShas: splitParents(tokens[offset + 1] ?? ''),
+    subject,
+    body,
+    bodyWithoutCoAuthors: removeCoAuthorTrailers(body, coAuthors),
+    message,
+    author: {
+      name: tokens[offset + 2] ?? '',
+      email: tokens[offset + 3] || undefined,
+      date: tokens[offset + 4] || undefined,
+      avatarUrl: gravatarUrlForEmail(tokens[offset + 3], 96)
+    },
+    coAuthors,
+    committer: {
+      name: tokens[offset + 5] ?? '',
+      email: tokens[offset + 6] || undefined,
+      date: tokens[offset + 7] || undefined,
+      avatarUrl: gravatarUrlForEmail(tokens[offset + 6], 96)
+    }
+  };
+}
+
 async function loadCommitMetadata(
   repoPath: string,
   sha: string,
   env: NodeJS.ProcessEnv | undefined
 ): Promise<CommitMetadata> {
   const result = await gitExecutor.run(
-    [
-      'show',
-      '-s',
-      '--date=iso-strict',
-      '--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%B%x00%(trailers:key=Co-Authored-By,valueonly,separator=%x1e)',
-      sha
-    ],
+    ['show', '-s', '--date=iso-strict', COMMIT_METADATA_FORMAT, sha],
+    { cwd: repoPath, env }
+  );
+  return parseCommitMetadataRecord(result.stdout.split('\0'), 0, sha);
+}
+
+async function loadCommitMetadataBatch(
+  repoPath: string,
+  shas: readonly string[],
+  env: NodeJS.ProcessEnv | undefined
+): Promise<CommitMetadata[]> {
+  const result = await gitExecutor.run(
+    ['show', '-s', '-z', '--date=iso-strict', COMMIT_METADATA_FORMAT, '--end-of-options', ...shas],
     { cwd: repoPath, env }
   );
   const tokens = result.stdout.split('\0');
-  const fullSha = tokens[0];
-
-  if (!fullSha) {
-    throw new Error(`Commit ${sha} was not found.`);
+  if (tokens[tokens.length - 1] === '') {
+    tokens.pop();
   }
-
-  const message = (tokens[8] ?? '').trimEnd();
-  const [subject = '(no subject)', ...bodyLines] = message.split('\n');
-  const body = bodyLines.join('\n').trim();
-  const coAuthors = parseCoAuthors(tokens[9] ?? '');
-
-  return {
-    sha: fullSha,
-    parentShas: splitParents(tokens[1] ?? ''),
-    subject,
-    body,
-    bodyWithoutCoAuthors: removeCoAuthorTrailers(body, coAuthors),
-    message,
-    author: {
-      name: tokens[2] ?? '',
-      email: tokens[3] || undefined,
-      date: tokens[4] || undefined,
-      avatarUrl: gravatarUrlForEmail(tokens[3], 96)
-    },
-    coAuthors,
-    committer: {
-      name: tokens[5] ?? '',
-      email: tokens[6] || undefined,
-      date: tokens[7] || undefined,
-      avatarUrl: gravatarUrlForEmail(tokens[6], 96)
-    }
-  };
+  const metadata: CommitMetadata[] = [];
+  for (let i = 0; i + COMMIT_METADATA_FIELD_COUNT <= tokens.length; i += COMMIT_METADATA_FIELD_COUNT) {
+    metadata.push(parseCommitMetadataRecord(tokens, i, shas[metadata.length] ?? ''));
+  }
+  return metadata;
 }
 
 function parseCoAuthors(value: string): GitCommitDetail['coAuthors'] {
@@ -901,11 +1133,12 @@ async function loadCommitStats(
 async function loadCommitFileDiff(
   repoPath: string,
   request: Extract<GitFileDiffRequest, { kind: 'commit' }>,
-  env: NodeJS.ProcessEnv | undefined
+  env: NodeJS.ProcessEnv | undefined,
+  options?: { knownBinary?: boolean }
 ): Promise<GitFileDiff> {
   assertDiffPathsAreSafe(request.path, request.originalPath);
   const pathspec = createDiffPathspec(request.path, request.originalPath);
-  const isBinary = await isCommitFileBinary(repoPath, request.sha, pathspec, env);
+  const isBinary = options?.knownBinary ?? (await isCommitFileBinary(repoPath, request.sha, pathspec, env));
 
   if (isBinary) {
     return createOmittedDiff(repoPath, request.path, request.originalPath, 'commit', 'binary');
@@ -1086,7 +1319,8 @@ async function loadWipFileDiff(
   repoPath: string,
   request: Extract<GitFileDiffRequest, { kind: 'wip' }>,
   env: NodeJS.ProcessEnv | undefined,
-  knownStatusFile?: GitFileChange
+  knownStatusFile?: GitFileChange,
+  options?: { includeStageablePatch?: boolean; knownBinary?: boolean }
 ): Promise<GitFileDiff> {
   assertSafeRelativePath(request.path);
   // Review loading already has a fresh status snapshot for every selected file.
@@ -1095,24 +1329,33 @@ async function loadWipFileDiff(
   const originalPath = statusFile?.originalPath;
   assertDiffPathsAreSafe(request.path, originalPath);
   const mode = request.staged ? 'wip-staged' : 'wip-unstaged';
-  const isBinary = request.staged
+  const isBinary = options?.knownBinary ?? (request.staged
     ? await isStagedFileBinary(repoPath, request.path, statusFile, env)
-    : await isUnstagedFileBinary(repoPath, request.path, statusFile, env);
+    : await isUnstagedFileBinary(repoPath, request.path, statusFile, env));
 
   if (isBinary) {
     return createOmittedDiff(repoPath, request.path, originalPath, mode, 'binary');
   }
 
+  const includeStageablePatch = options?.includeStageablePatch ?? true;
   let patch: string;
-  let stageablePatch: string;
+  let stageablePatch: string | undefined;
 
   try {
-    patch = request.staged
-      ? await loadStagedPatch(repoPath, request.path, statusFile, env)
-      : await loadUnstagedPatch(repoPath, request.path, statusFile, env);
-    stageablePatch = request.staged
-      ? await loadStagedPatch(repoPath, request.path, statusFile, env, 0)
-      : await loadUnstagedPatch(repoPath, request.path, statusFile, env, 0);
+    if (includeStageablePatch) {
+      [patch, stageablePatch] = await Promise.all([
+        request.staged
+          ? loadStagedPatch(repoPath, request.path, statusFile, env)
+          : loadUnstagedPatch(repoPath, request.path, statusFile, env),
+        request.staged
+          ? loadStagedPatch(repoPath, request.path, statusFile, env, 0)
+          : loadUnstagedPatch(repoPath, request.path, statusFile, env, 0)
+      ]);
+    } else {
+      patch = request.staged
+        ? await loadStagedPatch(repoPath, request.path, statusFile, env)
+        : await loadUnstagedPatch(repoPath, request.path, statusFile, env);
+    }
   } catch (error) {
     if (error instanceof GitOutputLimitError) {
       return createOmittedDiff(repoPath, request.path, originalPath, mode, 'too-large');
@@ -1127,7 +1370,7 @@ async function loadWipFileDiff(
     originalPath,
     mode,
     patch,
-    stageablePatch,
+    ...(stageablePatch !== undefined ? { stageablePatch } : {}),
     isBinary: false,
     loadedAt: new Date().toISOString()
   };
@@ -1530,52 +1773,219 @@ async function mapWithConcurrency<Value, Result>(
   return results;
 }
 
-async function loadCommitReviewFileContext(
+async function loadBulkBinaryPaths(
   repoPath: string,
-  sha: string,
-  parentSha: string | undefined,
-  file: GitFileChangeDetail,
+  args: string[],
   env: NodeJS.ProcessEnv | undefined
-): Promise<ReviewPatchInput['fileContext']> {
-  const oldContents = file.status === 'added'
-    ? ''
-    : parentSha
-      ? await loadGitObjectText(repoPath, `${parentSha}:${file.originalPath ?? file.path}`, env)
-      : '';
-  const newContents = file.status === 'deleted'
-    ? ''
-    : await loadGitObjectText(repoPath, `${sha}:${file.path}`, env);
-
-  if (oldContents === undefined || newContents === undefined) {
+): Promise<Set<string> | undefined> {
+  try {
+    const result = await gitExecutor.run(args, { cwd: repoPath, env });
+    return parseBinaryPathsFromNumstatZ(result.stdout);
+  } catch {
     return undefined;
   }
-
-  return { oldContents, newContents };
 }
 
-async function loadWipReviewFileContext(
-  repoPath: string,
-  file: GitFileChange,
-  staged: boolean,
-  env: NodeJS.ProcessEnv | undefined
-): Promise<ReviewPatchInput['fileContext']> {
-  const status = staged ? file.indexStatus : file.worktreeStatus;
-  const oldContents = status === 'added' || status === 'untracked'
-    ? ''
-    : staged
-      ? await loadGitObjectText(repoPath, `HEAD:${file.originalPath ?? file.path}`, env)
-      : await loadGitObjectText(repoPath, `:${file.path}`, env);
-  const newContents = status === 'deleted'
-    ? ''
-    : staged
-      ? await loadGitObjectText(repoPath, `:${file.path}`, env)
-      : await loadWorktreeText(repoPath, file.path);
+function parseBinaryPathsFromNumstatZ(output: string): Set<string> {
+  const binaryPaths = new Set<string>();
+  const tokens = output.split('\0');
 
-  if (oldContents === undefined || newContents === undefined) {
-    return undefined;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (!token) continue;
+    const firstTab = token.indexOf('\t');
+    if (firstTab === -1) continue;
+    const secondTab = token.indexOf('\t', firstTab + 1);
+    if (secondTab === -1) continue;
+    const added = token.slice(0, firstTab);
+    const deleted = token.slice(firstTab + 1, secondTab);
+    const pathPart = token.slice(secondTab + 1);
+    const isBinary = added === '-' && deleted === '-';
+
+    if (pathPart.length === 0) {
+      // Rename or copy: followed by oldPath and newPath NUL-terminated tokens.
+      const newPath = tokens[index + 2];
+      index += 2;
+      if (isBinary && newPath) {
+        binaryPaths.add(newPath);
+      }
+      continue;
+    }
+
+    if (isBinary) {
+      binaryPaths.add(pathPart);
+    }
   }
 
-  return { oldContents, newContents };
+  return binaryPaths;
+}
+
+async function loadBulkDiffSections(
+  repoPath: string,
+  args: string[],
+  files: ReadonlyArray<{ path: string; originalPath?: string }>,
+  env: NodeJS.ProcessEnv | undefined
+): Promise<Map<string, string> | undefined> {
+  if (files.length === 0) {
+    return new Map();
+  }
+
+  try {
+    const result = await gitExecutor.run(args, {
+      cwd: repoPath,
+      env,
+      maxStdoutBytes: MAX_REVIEW_PLAN_PATCH_BYTES
+    });
+    return splitBulkDiffByFile(result.stdout, files);
+  } catch (error) {
+    if (error instanceof GitOutputLimitError) {
+      return undefined;
+    }
+    return undefined;
+  }
+}
+
+function splitBulkDiffByFile(
+  output: string,
+  files: ReadonlyArray<{ path: string; originalPath?: string }>
+): Map<string, string> {
+  const sectionsByPath = new Map<string, string>();
+  if (!output) {
+    return sectionsByPath;
+  }
+
+  const headerToPath = new Map<string, string>();
+  for (const file of files) {
+    const oldPath = file.originalPath ?? file.path;
+    headerToPath.set(`diff --git a/${oldPath} b/${file.path}`, file.path);
+  }
+
+  const prefix = 'diff --git ';
+  const starts: number[] = [];
+  let cursor = 0;
+
+  while (cursor < output.length) {
+    if (output.startsWith(prefix, cursor)) {
+      starts.push(cursor);
+    }
+    const nextNewline = output.indexOf('\n', cursor);
+    if (nextNewline === -1) break;
+    cursor = nextNewline + 1;
+  }
+
+  for (let i = 0; i < starts.length; i += 1) {
+    const start = starts[i];
+    const end = i + 1 < starts.length ? starts[i + 1] : output.length;
+    const headerEnd = output.indexOf('\n', start);
+    const headerLine = headerEnd === -1 ? output.slice(start, end) : output.slice(start, headerEnd);
+    const matchedPath = headerToPath.get(headerLine);
+    if (matchedPath && !sectionsByPath.has(matchedPath)) {
+      sectionsByPath.set(matchedPath, output.slice(start, end));
+    }
+  }
+
+  return sectionsByPath;
+}
+
+async function loadGitObjectTextsBatch(
+  repoPath: string,
+  objectSpecs: readonly string[],
+  env: NodeJS.ProcessEnv | undefined
+): Promise<Map<string, string>> {
+  const results = new Map<string, string>();
+  if (objectSpecs.length === 0) {
+    return results;
+  }
+
+  const uniqueSpecs = [...new Set(objectSpecs)];
+  const batchableSpecs: string[] = [];
+  const fallbackSpecs: string[] = [];
+  for (const spec of uniqueSpecs) {
+    if (spec.includes('\n') || spec.includes('\r')) {
+      fallbackSpecs.push(spec);
+    } else {
+      batchableSpecs.push(spec);
+    }
+  }
+
+  if (batchableSpecs.length > 0) {
+    try {
+      const checkResult = await gitExecutor.run(
+        ['cat-file', '--batch-check=%(objecttype) %(objectsize)'],
+        {
+          cwd: repoPath,
+          env,
+          input: `${batchableSpecs.join('\n')}\n`
+        }
+      );
+      const checkLines = checkResult.stdout.split('\n');
+      const eligibleSpecs: string[] = [];
+      let totalExpectedBytes = 0;
+
+      for (let i = 0; i < batchableSpecs.length; i += 1) {
+        const line = checkLines[i];
+        if (!line) continue;
+        const sep = line.indexOf(' ');
+        if (sep === -1) continue;
+        const objectType = line.slice(0, sep);
+        const objectSize = Number(line.slice(sep + 1));
+        if (objectType !== 'blob' || !Number.isFinite(objectSize) || objectSize < 0 || objectSize > MAX_DIFF_OUTPUT_BYTES) {
+          continue;
+        }
+        // Stop requesting more blobs once we already exceed the review context cap by a comfortable margin.
+        if (totalExpectedBytes + objectSize > MAX_REVIEW_PLAN_CONTEXT_BYTES * 2) {
+          continue;
+        }
+        totalExpectedBytes += objectSize;
+        eligibleSpecs.push(batchableSpecs[i]);
+      }
+
+      if (eligibleSpecs.length > 0) {
+        const batchResult = await gitExecutor.run(['cat-file', '--batch'], {
+          cwd: repoPath,
+          env,
+          input: `${eligibleSpecs.join('\n')}\n`,
+          includeStdoutBuffer: true
+        });
+        const buffer = batchResult.stdoutBuffer;
+        if (buffer) {
+          let offset = 0;
+          for (let i = 0; i < eligibleSpecs.length && offset < buffer.length; i += 1) {
+            const lineEnd = buffer.indexOf(0x0a, offset);
+            if (lineEnd === -1) break;
+            const header = buffer.toString('utf8', offset, lineEnd);
+            offset = lineEnd + 1;
+            const lastSpace = header.lastIndexOf(' ');
+            const size = lastSpace === -1 ? Number.NaN : Number(header.slice(lastSpace + 1));
+            if (!Number.isFinite(size) || size < 0 || header.endsWith(' missing')) {
+              continue;
+            }
+            if (offset + size > buffer.length) break;
+            results.set(eligibleSpecs[i], buffer.toString('utf8', offset, offset + size));
+            offset += size + 1; // Trailing LF after object content.
+          }
+        }
+      }
+    } catch {
+      fallbackSpecs.push(...batchableSpecs);
+    }
+  }
+
+  if (fallbackSpecs.length > 0) {
+    const fallbackValues = await mapWithConcurrency(
+      fallbackSpecs,
+      6,
+      (spec) => loadGitObjectText(repoPath, spec, env)
+    );
+    for (let i = 0; i < fallbackSpecs.length; i += 1) {
+      const value = fallbackValues[i];
+      if (value !== undefined) {
+        results.set(fallbackSpecs[i], value);
+      }
+    }
+  }
+
+  return results;
 }
 
 async function loadGitObjectText(

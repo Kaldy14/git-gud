@@ -321,14 +321,18 @@ export async function pushRepository(tab: OperationTab, input: GitPushInput): Pr
     );
   }
 
-  const status = await loadStatus(tab.path, env);
+  const currentBranch = await currentBranchName(tab.path, env);
 
-  if (!status.branch.isDetached && !status.branch.upstream) {
-    const remotes = await loadRemotes(tab.path, env);
-    const remote = remotes.find((candidate) => candidate.name === 'origin') ?? remotes[0];
+  if (currentBranch) {
+    const upstream = await branchUpstream(tab.path, currentBranch, env);
 
-    if (remote) {
-      args.push('-u', remote.name, status.branch.head);
+    if (!upstream) {
+      const remotes = await loadRemotes(tab.path, env);
+      const remote = remotes.find((candidate) => candidate.name === 'origin') ?? remotes[0];
+
+      if (remote) {
+        args.push('-u', remote.name, currentBranch);
+      }
     }
   }
 
@@ -921,8 +925,9 @@ export async function stashPush(tab: OperationTab, input: GitStashPushInput): Pr
 
     requestedPaths.forEach(assertSafeRepositoryRelativePath);
     const status = await loadStatus(tab.path, env);
+    const statusByPath = new Map(status.files.map((candidate) => [candidate.path, candidate]));
     const selectedFiles = requestedPaths.map((path) => {
-      const file = status.files.find((candidate) => candidate.path === path);
+      const file = statusByPath.get(path);
       if (!file || file.status === 'ignored') {
         throw new Error(`No changed file was found for ${path}.`);
       }
@@ -1389,9 +1394,23 @@ async function runMutationAllowingConflicts(
     env,
     allowedExitCodes: [1]
   });
+
+  if (result.exitCode === 0) {
+    return {
+      result,
+      conflictState: {
+        isActive: false,
+        files: [],
+        canContinue: false,
+        canSkip: false,
+        canAbort: false
+      }
+    };
+  }
+
   const conflictState = await loadConflictState(tab.path, env);
 
-  if (result.exitCode !== 0 && !conflictState.isActive) {
+  if (!conflictState.isActive) {
     throw new Error(result.stderr.trim() || `git ${args.join(' ')} failed with exit code ${result.exitCode}`);
   }
 
@@ -1497,14 +1516,16 @@ async function branchUpstream(repoPath: string, branchName: string, env: NodeJS.
 }
 
 async function resolvePullUpstream(repoPath: string, env: NodeJS.ProcessEnv | undefined): Promise<string> {
-  const status = await loadStatus(repoPath, env);
+  const currentBranch = await currentBranchName(repoPath, env);
 
-  if (status.branch.isDetached) {
+  if (!currentBranch) {
     throw new Error('Pull requires a checked-out branch.');
   }
 
-  if (!status.branch.upstream) {
-    throw new Error(`Branch ${status.branch.head} has no upstream. Set an upstream before pulling.`);
+  const upstream = await branchUpstream(repoPath, currentBranch, env);
+
+  if (!upstream) {
+    throw new Error(`Branch ${currentBranch} has no upstream. Set an upstream before pulling.`);
   }
 
   return revParse(repoPath, '@{upstream}^{commit}', env);

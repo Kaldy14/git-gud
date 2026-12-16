@@ -169,7 +169,7 @@ async function validateUnpublishedHead(
   }
 
   const result = await gitExecutor.run(
-    ['for-each-ref', `--contains=${entry.headAfter}`, '--format=%(refname)', 'refs/remotes'],
+    ['for-each-ref', '--count=1', `--contains=${entry.headAfter}`, '--format=%(refname)', 'refs/remotes'],
     {
       cwd: repoPath,
       env

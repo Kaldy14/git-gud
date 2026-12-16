@@ -19,6 +19,7 @@ export type GitCommandOptions = {
   deadlineAt?: number;
   cancellable?: boolean;
   reportStdoutProgress?: boolean;
+  includeStdoutBuffer?: boolean;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
 };
@@ -27,6 +28,7 @@ export type GitCommandResult = {
   args: string[];
   cwd: string;
   stdout: string;
+  stdoutBuffer?: Buffer;
   stderr: string;
   exitCode: number;
 };
@@ -697,10 +699,18 @@ export class GitExecutor {
           return;
         }
 
+        const combinedStdoutBuffer = options.includeStdoutBuffer
+          ? (stdoutChunks.length === 1 ? stdoutChunks[0] : Buffer.concat(stdoutChunks, stdoutBytes))
+          : undefined;
         const result: GitCommandResult = {
           args,
           cwd: options.cwd,
-          stdout: stdoutChunks.length === 1 ? stdoutChunks[0].toString('utf8') : Buffer.concat(stdoutChunks, stdoutBytes).toString('utf8'),
+          stdout: options.includeStdoutBuffer
+            ? ''
+            : stdoutChunks.length === 1
+              ? stdoutChunks[0].toString('utf8')
+              : Buffer.concat(stdoutChunks, stdoutBytes).toString('utf8'),
+          ...(combinedStdoutBuffer ? { stdoutBuffer: combinedStdoutBuffer } : {}),
           stderr: stderrTail.toString(),
           exitCode: exitCode ?? 1
         };
