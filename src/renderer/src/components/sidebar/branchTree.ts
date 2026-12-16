@@ -16,14 +16,21 @@ export function buildBranchTree<Item>(
   items: readonly Item[],
   getName: (item: Item) => string
 ): BranchTreeNode<Item>[] {
+  type FolderNode = Extract<BranchTreeNode<Item>, { kind: 'folder' }>;
   const root: BranchTreeNode<Item>[] = [];
+  const rootFolders = new Map<string, FolderNode>();
+  const foldersByParent = new WeakMap<BranchTreeNode<Item>[], Map<string, FolderNode>>();
+  foldersByParent.set(root, rootFolders);
 
   for (const item of items) {
     const path = getName(item);
     const segments = path.split('/');
     let children = root;
+    let folderMap = rootFolders;
+    let folderPath = '';
 
-    for (const [index, segment] of segments.entries()) {
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index]!;
       const isBranch = index === segments.length - 1;
 
       if (isBranch) {
@@ -31,25 +38,26 @@ export function buildBranchTree<Item>(
         continue;
       }
 
-      const folderPath = segments.slice(0, index + 1).join('/');
-      const existingFolder = children.find(
-        (node): node is Extract<BranchTreeNode<Item>, { kind: 'folder' }> =>
-          node.kind === 'folder' && node.name === segment
-      );
+      folderPath = index === 0 ? segment : `${folderPath}/${segment}`;
+      let existingFolder = folderMap.get(segment);
 
-      if (existingFolder) {
+      if (!existingFolder) {
+        existingFolder = {
+          kind: 'folder',
+          name: segment,
+          path: folderPath,
+          children: []
+        };
+        children.push(existingFolder);
+        folderMap.set(segment, existingFolder);
+        const childMap = new Map<string, FolderNode>();
+        foldersByParent.set(existingFolder.children, childMap);
         children = existingFolder.children;
-        continue;
+        folderMap = childMap;
+      } else {
+        children = existingFolder.children;
+        folderMap = foldersByParent.get(children)!;
       }
-
-      const folder: Extract<BranchTreeNode<Item>, { kind: 'folder' }> = {
-        kind: 'folder',
-        name: segment,
-        path: folderPath,
-        children: []
-      };
-      children.push(folder);
-      children = folder.children;
     }
   }
 

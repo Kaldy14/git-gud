@@ -68,14 +68,19 @@ export function reduceWorkflowJobDependencies(
 ): Map<number, number[]> {
   const depths = workflowJobDepths(jobs);
   const jobsById = new Map(jobs.map((job) => [job.id, job]));
-  const dependenciesOf = (job: GitHubWorkflowJob): number[] => [
-    ...new Set(
-      job.dependencyJobIds.filter(
-        // A dependency always sits in an earlier column; anything else is a cycle.
-        (id) => jobsById.has(id) && (depths.get(id) ?? 0) < (depths.get(job.id) ?? 0)
-      )
-    )
-  ];
+  const dependenciesById = new Map<number, number[]>();
+  for (const job of jobs) {
+    const jobDepthValue = depths.get(job.id) ?? 0;
+    const seen = new Set<number>();
+    const filtered: number[] = [];
+    for (const id of job.dependencyJobIds) {
+      if (!seen.has(id) && jobsById.has(id) && (depths.get(id) ?? 0) < jobDepthValue) {
+        seen.add(id);
+        filtered.push(id);
+      }
+    }
+    dependenciesById.set(job.id, filtered);
+  }
 
   const ancestorsById = new Map<number, Set<number>>();
   function ancestors(jobId: number): Set<number> {
@@ -84,7 +89,7 @@ export function reduceWorkflowJobDependencies(
       return cached;
     }
     const result = new Set<number>();
-    for (const dependencyId of dependenciesOf(jobsById.get(jobId)!)) {
+    for (const dependencyId of dependenciesById.get(jobId) ?? []) {
       result.add(dependencyId);
       for (const ancestor of ancestors(dependencyId)) {
         result.add(ancestor);
@@ -94,22 +99,31 @@ export function reduceWorkflowJobDependencies(
     return result;
   }
 
-  function nearestRan(job: GitHubWorkflowJob, found = new Set<number>()): Set<number> {
-    for (const dependencyId of dependenciesOf(job)) {
+  const nearestRanById = new Map<number, Set<number>>();
+  function nearestRan(jobId: number): Set<number> {
+    const cached = nearestRanById.get(jobId);
+    if (cached) {
+      return cached;
+    }
+    const found = new Set<number>();
+    for (const dependencyId of dependenciesById.get(jobId) ?? []) {
       const dependency = jobsById.get(dependencyId)!;
       if (isSkippedWorkflowJob(dependency)) {
-        nearestRan(dependency, found);
+        for (const upstreamId of nearestRan(dependencyId)) {
+          found.add(upstreamId);
+        }
       } else {
         found.add(dependencyId);
       }
     }
+    nearestRanById.set(jobId, found);
     return found;
   }
 
   return new Map(
     jobs.map((job) => {
       const dependencies =
-        bypassSkipped && !isSkippedWorkflowJob(job) ? [...nearestRan(job)] : dependenciesOf(job);
+        bypassSkipped && !isSkippedWorkflowJob(job) ? [...nearestRan(job.id)] : (dependenciesById.get(job.id) ?? []);
       return [
         job.id,
         dependencies.filter(

@@ -1,5 +1,5 @@
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent, PointerEvent as ReactPointerEvent, ReactElement, ReactNode } from 'react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   Check,
@@ -1044,22 +1044,26 @@ function RemoteSectionRows({
   branchVisibility: BranchVisibilityState;
 }): ReactElement {
   const [collapsedRemotes, setCollapsedRemotes] = useState<ReadonlySet<string>>(() => new Set());
-  const remoteNames = remotes.map((remote) => remote.name).sort((left, right) => right.length - left.length);
-  const branchesByRemote = new Map<string, GitRemoteBranchRef[]>();
+  const branchesByRemote = useMemo(() => {
+    const remoteNames = remotes.map((remote) => remote.name).sort((left, right) => right.length - left.length);
+    const grouped = new Map<string, GitRemoteBranchRef[]>();
 
-  for (const branch of branches) {
-    const configuredRemote = remoteNames.find((name) => branch.name.startsWith(`${name}/`));
+    for (const branch of branches) {
+      const configuredRemote = remoteNames.find((name) => branch.name.startsWith(`${name}/`));
 
-    if (!configuredRemote) {
-      continue;
+      if (!configuredRemote) {
+        continue;
+      }
+
+      const remoteBranches = grouped.get(configuredRemote) ?? [];
+      remoteBranches.push(branch);
+      grouped.set(configuredRemote, remoteBranches);
     }
 
-    const remoteBranches = branchesByRemote.get(configuredRemote) ?? [];
-    remoteBranches.push(branch);
-    branchesByRemote.set(configuredRemote, remoteBranches);
-  }
+    return grouped;
+  }, [remotes, branches]);
 
-  const visibleRemotes = remotes.filter((remote) => {
+  const visibleRemotes = useMemo(() => remotes.filter((remote) => {
     if (!normalizedFilter) {
       return true;
     }
@@ -1069,7 +1073,7 @@ function RemoteSectionRows({
       matchesFilter(remoteText, normalizedFilter) ||
       (branchesByRemote.get(remote.name) ?? []).some((branch) => matchesFilter(branch.name, normalizedFilter))
     );
-  });
+  }), [remotes, normalizedFilter, branchesByRemote]);
 
   if (visibleRemotes.length === 0) {
     return <EmptySection label={remotes.length === 0 ? 'No remotes.' : 'No matching remotes.'} />;
@@ -1273,7 +1277,7 @@ function BranchTreeRows<Item>({
   renderBranch: (item: Item, label: string, depth: number) => ReactElement;
 }): ReactElement {
   const [collapsedFolders, setCollapsedFolders] = useState<ReadonlySet<string>>(() => new Set());
-  const nodes = buildBranchTree(items, getName);
+  const nodes = useMemo(() => buildBranchTree(items, getName), [items, getName]);
 
   function toggleFolder(path: string): void {
     setCollapsedFolders((folders) => {
@@ -1432,6 +1436,15 @@ function BranchVisibilityIcon({ mode }: { mode?: BranchVisibilityMode }): ReactE
 }
 
 function handleSidebarTreeKeyDown(event: ReactKeyboardEvent<HTMLElement>): void {
+  if (
+    event.key !== 'ArrowDown' &&
+    event.key !== 'ArrowUp' &&
+    event.key !== 'Home' &&
+    event.key !== 'End'
+  ) {
+    return;
+  }
+
   const tree = event.currentTarget.closest('[role="tree"]');
 
   if (!tree) {
@@ -1442,7 +1455,7 @@ function handleSidebarTreeKeyDown(event: ReactKeyboardEvent<HTMLElement>): void 
     (item) => item.offsetParent !== null
   );
   const currentIndex = items.indexOf(event.currentTarget);
-  let nextIndex: number | undefined;
+  let nextIndex: number;
 
   if (event.key === 'ArrowDown') {
     nextIndex = Math.min(items.length - 1, currentIndex + 1);
@@ -1450,11 +1463,11 @@ function handleSidebarTreeKeyDown(event: ReactKeyboardEvent<HTMLElement>): void 
     nextIndex = Math.max(0, currentIndex - 1);
   } else if (event.key === 'Home') {
     nextIndex = 0;
-  } else if (event.key === 'End') {
+  } else {
     nextIndex = items.length - 1;
   }
 
-  if (typeof nextIndex !== 'number' || nextIndex === currentIndex) {
+  if (nextIndex === currentIndex) {
     return;
   }
 

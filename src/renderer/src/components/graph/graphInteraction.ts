@@ -145,16 +145,16 @@ export function resolveBulkSquashSelection(
 
   const rowsBySha = new Map(rows.map((row) => [row.sha, row]));
   const firstParentChain: CommitGraphRow[] = [];
-  const visited = new Set<string>();
+  const firstParentIndexBySha = new Map<string, number>();
   let currentRow: CommitGraphRow | undefined = currentBranchTip;
 
-  while (currentRow && !visited.has(currentRow.sha)) {
+  while (currentRow && !firstParentIndexBySha.has(currentRow.sha)) {
+    firstParentIndexBySha.set(currentRow.sha, firstParentChain.length);
     firstParentChain.push(currentRow);
-    visited.add(currentRow.sha);
     currentRow = rowsBySha.get(currentRow.parentShas[0] ?? '');
   }
 
-  const selectedIndices = selectedRows.map((row) => firstParentChain.findIndex((candidate) => candidate.sha === row.sha));
+  const selectedIndices = selectedRows.map((row) => firstParentIndexBySha.get(row.sha) ?? -1);
 
   if (selectedIndices.some((index) => index === -1)) {
     return { canSquash: false, reason: 'Selected commits must be on the checked-out branch.' };
@@ -214,29 +214,41 @@ function findAncestryPath(
   descendantSha: string,
   ancestorSha: string
 ): string[] | undefined {
-  const pending: Array<{ sha: string; path: string[] }> = [
-    { sha: descendantSha, path: [descendantSha] }
-  ];
-  const visited = new Set<string>();
+  if (descendantSha === ancestorSha) {
+    return [descendantSha];
+  }
 
-  while (pending.length > 0) {
-    const current = pending.shift();
+  const queue: string[] = [descendantSha];
+  const visited = new Set<string>([descendantSha]);
+  const childByParent = new Map<string, string>();
+  let head = 0;
 
-    if (!current || visited.has(current.sha)) {
-      continue;
-    }
-
-    if (current.sha === ancestorSha) {
-      return current.path;
-    }
-
-    visited.add(current.sha);
-    const row = rowsBySha.get(current.sha);
+  while (head < queue.length) {
+    const currentSha = queue[head]!;
+    head += 1;
+    const row = rowsBySha.get(currentSha);
 
     for (const parentSha of row?.parentShas ?? []) {
-      if (rowsBySha.has(parentSha) && !visited.has(parentSha)) {
-        pending.push({ sha: parentSha, path: [...current.path, parentSha] });
+      if (!rowsBySha.has(parentSha) || visited.has(parentSha)) {
+        continue;
       }
+
+      visited.add(parentSha);
+      childByParent.set(parentSha, currentSha);
+
+      if (parentSha === ancestorSha) {
+        const path: string[] = [ancestorSha];
+        let cursor: string | undefined = ancestorSha;
+        while (cursor && cursor !== descendantSha) {
+          cursor = childByParent.get(cursor);
+          if (cursor) {
+            path.push(cursor);
+          }
+        }
+        return path.reverse();
+      }
+
+      queue.push(parentSha);
     }
   }
 

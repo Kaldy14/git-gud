@@ -584,6 +584,26 @@ function WorkflowDependencyGraph({
     return { failed, edges, key: edges.map(workflowGraphEdgeKey).join(' ') };
   }, [layout]);
 
+  const adjacency = useMemo(() => {
+    const incoming = new Map<string, string[]>();
+    const outgoing = new Map<string, string[]>();
+    for (const edge of layout.edges) {
+      let out = outgoing.get(edge.source);
+      if (!out) {
+        out = [];
+        outgoing.set(edge.source, out);
+      }
+      out.push(edge.target);
+      let inc = incoming.get(edge.target);
+      if (!inc) {
+        inc = [];
+        incoming.set(edge.target, inc);
+      }
+      inc.push(edge.source);
+    }
+    return { incoming, outgoing };
+  }, [layout.edges]);
+
   // Every other line appears on demand. Pointing at a job (or focusing it) draws all it
   // waits for and all that waits for it, and the rest of the graph steps back.
   const tracedKey = hoveredKey ?? focusedKey;
@@ -591,22 +611,24 @@ function WorkflowDependencyGraph({
     if (tracedKey === undefined || !nodesByKey.has(tracedKey)) {
       return undefined;
     }
-    const walk = (from: 'source' | 'target', to: 'source' | 'target'): Set<string> => {
+    const walk = (neighborsByKey: ReadonlyMap<string, string[]>): Set<string> => {
       const reached = new Set<string>([tracedKey]);
       const queue = [tracedKey];
       while (queue.length > 0) {
         const current = queue.pop()!;
-        for (const edge of layout.edges) {
-          if (edge[from] === current && !reached.has(edge[to])) {
-            reached.add(edge[to]);
-            queue.push(edge[to]);
+        const neighbors = neighborsByKey.get(current);
+        if (!neighbors) continue;
+        for (const next of neighbors) {
+          if (!reached.has(next)) {
+            reached.add(next);
+            queue.push(next);
           }
         }
       }
       return reached;
     };
-    const upstream = walk('target', 'source');
-    const downstream = walk('source', 'target');
+    const upstream = walk(adjacency.incoming);
+    const downstream = walk(adjacency.outgoing);
     return {
       keys: new Set([...upstream, ...downstream]),
       edges: layout.edges.filter(
@@ -615,7 +637,7 @@ function WorkflowDependencyGraph({
           (downstream.has(edge.source) && downstream.has(edge.target))
       )
     };
-  }, [layout, nodesByKey, tracedKey]);
+  }, [adjacency, layout.edges, nodesByKey, tracedKey]);
 
   const geometry = useMemo(
     () =>

@@ -441,12 +441,12 @@ function placeLanes(
 
 /** Groups the bent lines between two columns into nets that share a job. */
 function buildNets(segments: Segment[], pinned: boolean): GutterNet[] {
-  const remaining = segments.filter(
-    (segment) => Math.abs(segment.leftY - segment.rightY) >= ALIGNED
+  const remaining = new Set(
+    segments.filter((segment) => Math.abs(segment.leftY - segment.rightY) >= ALIGNED)
   );
   const nets: GutterNet[] = [];
 
-  while (remaining.length > 0) {
+  while (remaining.size > 0) {
     const byPort = new Map<string, Segment[]>();
     for (const segment of remaining) {
       pushTo(byPort, `L ${segment.left}`, segment);
@@ -467,19 +467,24 @@ function buildNets(segments: Segment[], pinned: boolean): GutterNet[] {
         ? { key: segment.right, y: segment.rightY }
         : { key: segment.left, y: segment.leftY }
     );
-    const ys = [centreY, ...leaves.map((leaf) => leaf.y)];
+    let top = centreY;
+    let bottom = centreY;
+    for (const leaf of leaves) {
+      if (leaf.y < top) top = leaf.y;
+      if (leaf.y > bottom) bottom = leaf.y;
+    }
     nets.push({
       centre: bestKey.slice(2),
       centreSide,
       centreY,
       leaves,
-      top: Math.min(...ys),
-      bottom: Math.max(...ys),
+      top,
+      bottom,
       track: 0,
       pinned
     });
     for (const segment of best) {
-      remaining.splice(remaining.indexOf(segment), 1);
+      remaining.delete(segment);
     }
   }
 
@@ -566,36 +571,66 @@ function trackPairCost(inner: GutterNet, outer: GutterNet): number {
 
 /** Orders nets left to right so the fewest lines cross a trunk. */
 function orderTracks(nets: GutterNet[]): GutterNet[] {
-  const cost = (order: GutterNet[]): number => {
+  // Top-down start keeps the result stable; then move single nets while it helps.
+  const sorted = [...nets].sort((a, b) => a.top - b.top || a.bottom - b.bottom);
+  const n = sorted.length;
+  if (n <= 1 || n > TRACK_SEARCH_LIMIT) {
+    return sorted;
+  }
+
+  // Precompute the N x N pair cost matrix once so candidate evaluation is O(N^2) integer additions.
+  const pairCost = new Int32Array(n * n);
+  for (let i = 0; i < n; i += 1) {
+    const inner = sorted[i]!;
+    for (let j = 0; j < n; j += 1) {
+      if (i !== j) {
+        pairCost[i * n + j] = trackPairCost(inner, sorted[j]!);
+      }
+    }
+  }
+
+  const order = Array.from({ length: n }, (_, index) => index);
+  const costOf = (indices: readonly number[]): number => {
     let total = 0;
-    for (let inner = 0; inner < order.length; inner += 1) {
-      for (let outer = inner + 1; outer < order.length; outer += 1) {
-        total += trackPairCost(order[inner], order[outer]);
+    for (let inner = 0; inner < n; inner += 1) {
+      const rowOffset = indices[inner]! * n;
+      for (let outer = inner + 1; outer < n; outer += 1) {
+        total += pairCost[rowOffset + indices[outer]!]!;
       }
     }
     return total;
   };
 
-  // Top-down start keeps the result stable; then move single nets while it helps.
-  let order = [...nets].sort((a, b) => a.top - b.top || a.bottom - b.bottom);
-  if (order.length > TRACK_SEARCH_LIMIT) {
-    return order;
-  }
-  let best = cost(order);
+  let best = costOf(order);
+  const candidate = new Array<number>(n);
+
   for (let round = 0; round < 8 && best > 0; round += 1) {
     let improved = false;
-    for (let from = 0; from < order.length; from += 1) {
-      for (let to = 0; to < order.length; to += 1) {
+    for (let from = 0; from < n; from += 1) {
+      for (let to = 0; to < n; to += 1) {
         if (to === from) {
           continue;
         }
-        const candidate = [...order];
-        const [moved] = candidate.splice(from, 1);
-        candidate.splice(to, 0, moved);
-        const candidateCost = cost(candidate);
+        // Build candidate order with element `from` moved to position `to`.
+        let write = 0;
+        const moved = order[from]!;
+        for (let read = 0; read < n; read += 1) {
+          if (read === from) continue;
+          if (write === to) {
+            candidate[write++] = moved;
+          }
+          candidate[write++] = order[read]!;
+        }
+        if (write === to) {
+          candidate[write] = moved;
+        }
+
+        const candidateCost = costOf(candidate);
         if (candidateCost < best) {
           best = candidateCost;
-          order = candidate;
+          for (let k = 0; k < n; k += 1) {
+            order[k] = candidate[k]!;
+          }
           improved = true;
         }
       }
@@ -604,7 +639,8 @@ function orderTracks(nets: GutterNet[]): GutterNet[] {
       break;
     }
   }
-  return order;
+
+  return order.map((index) => sorted[index]!);
 }
 
 /** An orthogonal polyline with rounded bends. */
