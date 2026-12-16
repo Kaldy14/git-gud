@@ -1,5 +1,7 @@
 import type { GitBranchRef, GitRefsSummary, GitRemote, GitRemoteBranchRef, GitTagRef } from '@shared/types';
 
+const tagNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
 export function parseForEachRef(output: string): GitRefsSummary {
   const localBranches: GitBranchRef[] = [];
   const remoteBranches: GitRemoteBranchRef[] = [];
@@ -56,7 +58,7 @@ export function parseForEachRef(output: string): GitRefsSummary {
 
   localBranches.sort((a, b) => Number(b.current) - Number(a.current) || a.name.localeCompare(b.name));
   remoteBranches.sort((a, b) => a.name.localeCompare(b.name));
-  tags.sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true, sensitivity: 'base' }));
+  tags.sort((a, b) => tagNameCollator.compare(b.name, a.name));
 
   return {
     localBranches,

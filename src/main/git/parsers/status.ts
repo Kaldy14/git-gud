@@ -8,62 +8,77 @@ const ZERO_BRANCH: GitBranchState = {
 };
 
 export function parseStatusPorcelainV2(output: string): GitStatusSummary {
-  const tokens = output.split('\0').filter((token) => token.length > 0);
+  const tokens = output.split('\0');
   const files: GitFileChange[] = [];
   const branch: GitBranchState = { ...ZERO_BRANCH };
+  let stagedCount = 0;
+  let unstagedCount = 0;
+  let untrackedCount = 0;
+  let conflictedCount = 0;
+  let dirtyCount = 0;
+
+  const recordFile = (file: GitFileChange): void => {
+    files.push(file);
+    if (file.staged) stagedCount += 1;
+    if (file.unstaged) unstagedCount += 1;
+    if (file.status === 'untracked') untrackedCount += 1;
+    if (file.conflicted) conflictedCount += 1;
+    if (file.status !== 'ignored') dirtyCount += 1;
+  };
 
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
 
-    if (token.startsWith('# ')) {
+    if (token.length === 0) {
+      continue;
+    }
+
+    const prefix = token.charCodeAt(0);
+
+    if (prefix === 35 /* # */ && token.charCodeAt(1) === 32) {
       parseBranchHeader(token, branch);
       continue;
     }
 
-    if (token.startsWith('? ')) {
-      files.push(createFileChange(token.slice(2), undefined, 'untracked', 'untracked', false));
+    if (prefix === 63 /* ? */ && token.charCodeAt(1) === 32) {
+      recordFile(createFileChange(token.slice(2), undefined, 'untracked', 'untracked', false));
       continue;
     }
 
-    if (token.startsWith('! ')) {
-      files.push(createFileChange(token.slice(2), undefined, 'ignored', 'ignored', false));
+    if (prefix === 33 /* ! */ && token.charCodeAt(1) === 32) {
+      recordFile(createFileChange(token.slice(2), undefined, 'ignored', 'ignored', false));
       continue;
     }
 
-    if (token.startsWith('1 ')) {
-      const fields = token.split(' ');
-      const status = fields[1] ?? '..';
-      const path = fields.slice(8).join(' ');
-      files.push(createFileChange(path, undefined, statusCharToCode(status[0]), statusCharToCode(status[1]), false));
+    if (prefix === 49 /* 1 */ && token.charCodeAt(1) === 32) {
+      const path = sliceAfterSpaces(token, 8);
+      recordFile(createFileChange(path, undefined, statusCharToCode(token[2]), statusCharToCode(token[3]), false));
       continue;
     }
 
-    if (token.startsWith('2 ')) {
-      const fields = token.split(' ');
-      const status = fields[1] ?? '..';
-      const path = fields.slice(9).join(' ');
-      const nextToken = tokens[index + 1];
-      const originalPath = nextToken;
+    if (prefix === 50 /* 2 */ && token.charCodeAt(1) === 32) {
+      const path = sliceAfterSpaces(token, 9);
+      let nextIndex = index + 1;
 
-      if (originalPath) {
-        index += 1;
+      while (nextIndex < tokens.length && tokens[nextIndex].length === 0) {
+        nextIndex += 1;
       }
 
-      files.push(createFileChange(path, originalPath, statusCharToCode(status[0]), statusCharToCode(status[1]), false));
+      const originalPath = nextIndex < tokens.length ? tokens[nextIndex] : undefined;
+
+      if (originalPath) {
+        index = nextIndex;
+      }
+
+      recordFile(createFileChange(path, originalPath, statusCharToCode(token[2]), statusCharToCode(token[3]), false));
       continue;
     }
 
-    if (token.startsWith('u ')) {
-      const fields = token.split(' ');
-      const path = fields.slice(10).join(' ');
-      files.push(createFileChange(path, undefined, 'conflicted', 'conflicted', true));
+    if (prefix === 117 /* u */ && token.charCodeAt(1) === 32) {
+      const path = sliceAfterSpaces(token, 10);
+      recordFile(createFileChange(path, undefined, 'conflicted', 'conflicted', true));
     }
   }
-
-  const stagedCount = files.filter((file) => file.staged).length;
-  const unstagedCount = files.filter((file) => file.unstaged).length;
-  const untrackedCount = files.filter((file) => file.status === 'untracked').length;
-  const conflictedCount = files.filter((file) => file.conflicted).length;
 
   return {
     branch,
@@ -72,9 +87,23 @@ export function parseStatusPorcelainV2(output: string): GitStatusSummary {
     unstagedCount,
     untrackedCount,
     conflictedCount,
-    dirtyCount: files.filter((file) => file.status !== 'ignored').length,
-    isDirty: files.some((file) => file.status !== 'ignored')
+    dirtyCount,
+    isDirty: dirtyCount > 0
   };
+}
+
+function sliceAfterSpaces(token: string, count: number): string {
+  let pos = -1;
+
+  for (let i = 0; i < count; i += 1) {
+    pos = token.indexOf(' ', pos + 1);
+
+    if (pos === -1) {
+      return '';
+    }
+  }
+
+  return token.slice(pos + 1);
 }
 
 function parseBranchHeader(token: string, branch: GitBranchState): void {

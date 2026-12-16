@@ -84,7 +84,7 @@ export async function loadCommitGraph(
   const wipInputsByBase = createInputsByBase(wipInputs);
   const stashInputsByBase = createStashInputsByBase(stashes);
   const attachedStashBases = new Set<string>();
-  const loadedCommitShas = new Set(commits.map((commit) => commit.sha));
+  let attachedCurrentWip = false;
   const inputs: GraphCommitInput[] = [];
 
   for (const commit of commits) {
@@ -93,6 +93,7 @@ export async function loadCommitGraph(
 
     if (attachedWipInputs) {
       inputs.push(...attachedWipInputs);
+      attachedCurrentWip = true;
     }
 
     if (stashInputs) {
@@ -105,7 +106,9 @@ export async function loadCommitGraph(
     inputs.push(unpushedOn ? { ...input, unpushedOn } : input);
   }
 
-  inputs.push(...wipInputs.filter((input) => !loadedCommitShas.has(input.parentShas[0] ?? '')));
+  if (currentWip && !attachedCurrentWip) {
+    inputs.push(currentWip);
+  }
 
   for (const [baseSha, stashInputs] of stashInputsByBase.entries()) {
     if (!attachedStashBases.has(baseSha)) {
@@ -293,25 +296,21 @@ async function loadMachineRefs(
   return result;
 }
 
+const COMMIT_GRAPH_LOG_FORMAT = '--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%cI%x00%x00%s%x00%b';
+
 async function loadLogCommits(
   repoPath: string,
   limit: number,
   env: NodeJS.ProcessEnv | undefined,
   machines: readonly GraphMachine[] = []
 ): Promise<GitLogCommit[]> {
-  try {
-    const head = await gitExecutor.run(['rev-parse', '--verify', '-q', 'HEAD'], {
-      cwd: repoPath,
-      env,
-      allowedExitCodes: [1]
-    });
-    const revisions = [
-      '--branches', '--remotes', '--tags',
-      // Machine HEADs keep a detached remote checkout's base commit in the graph.
-      ...machines.map((machine) => `--glob=refs/machines/${machine.id}`),
-      ...(head.exitCode === 0 ? ['HEAD'] : [])
-    ];
-    const result = await gitExecutor.run(
+  const baseRevisions = [
+    '--branches', '--remotes', '--tags',
+    // Machine HEADs keep a detached remote checkout's base commit in the graph.
+    ...machines.map((machine) => `--glob=refs/machines/${machine.id}`)
+  ];
+  const runLog = (revisions: string[]) =>
+    gitExecutor.run(
       [
         'log',
         `--max-count=${limit}`,
@@ -319,18 +318,30 @@ async function loadLogCommits(
         '--date-order',
         '-z',
         '--date=iso-strict',
-        '--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%cI%x00%D%x00%s%x00%b'
+        COMMIT_GRAPH_LOG_FORMAT
       ],
       { cwd: repoPath, env }
     );
 
+  try {
+    const result = await runLog([...baseRevisions, 'HEAD']);
     return parseGitLog(result.stdout);
   } catch (error) {
-    if (isEmptyRepositoryLogError(error)) {
-      return [];
+    if (!isEmptyRepositoryLogError(error)) {
+      throw error;
     }
 
-    throw error;
+    // Retry without HEAD for orphan branches on non-empty repositories.
+    try {
+      const result = await runLog(baseRevisions);
+      return parseGitLog(result.stdout);
+    } catch (retryError) {
+      if (isEmptyRepositoryLogError(retryError)) {
+        return [];
+      }
+
+      throw retryError;
+    }
   }
 }
 

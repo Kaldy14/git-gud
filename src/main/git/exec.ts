@@ -616,28 +616,42 @@ export class GitExecutor {
         timeoutTimer.unref();
       }
 
+      const reportStdoutProgress = options.reportStdoutProgress ?? kind === 'mutation';
+
       child.stdout.on('data', (chunk: Buffer) => {
         stdoutBytes += chunk.byteLength;
 
         if (options.maxStdoutBytes !== undefined && stdoutBytes > options.maxStdoutBytes) {
-          outputLimitError ??= new GitOutputLimitError(args, options.cwd, options.maxStdoutBytes);
-          this.signalCommand(activeCommand, 'SIGTERM');
-          this.forceTerminateAfter([activeCommand], forceTerminationDelayMs);
+          if (!outputLimitError) {
+            outputLimitError = new GitOutputLimitError(args, options.cwd, options.maxStdoutBytes);
+            this.signalCommand(activeCommand, 'SIGTERM');
+            this.forceTerminateAfter([activeCommand], forceTerminationDelayMs);
+          }
           return;
         }
 
         stdoutChunks.push(chunk);
-        const text = chunk.toString('utf8');
-        options.onStdout?.(text);
-        if (options.reportStdoutProgress ?? kind === 'mutation') {
-          queueProgress('stdout', text);
+        const wantsProgress = reportStdoutProgress && this.progressListeners.size > 0;
+
+        if (options.onStdout || wantsProgress) {
+          const text = chunk.toString('utf8');
+          options.onStdout?.(text);
+          if (wantsProgress) {
+            queueProgress('stdout', text);
+          }
         }
       });
       child.stderr.on('data', (chunk: Buffer) => {
         stderrTail.append(chunk);
-        const text = chunk.toString('utf8');
-        options.onStderr?.(text);
-        queueProgress('stderr', text);
+        const wantsProgress = this.progressListeners.size > 0;
+
+        if (options.onStderr || wantsProgress) {
+          const text = chunk.toString('utf8');
+          options.onStderr?.(text);
+          if (wantsProgress) {
+            queueProgress('stderr', text);
+          }
+        }
       });
       child.stdin.on('error', (error: NodeJS.ErrnoException) => {
         if (error.code !== 'EPIPE' && error.code !== 'EOF') {
@@ -686,7 +700,7 @@ export class GitExecutor {
         const result: GitCommandResult = {
           args,
           cwd: options.cwd,
-          stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+          stdout: stdoutChunks.length === 1 ? stdoutChunks[0].toString('utf8') : Buffer.concat(stdoutChunks, stdoutBytes).toString('utf8'),
           stderr: stderrTail.toString(),
           exitCode: exitCode ?? 1
         };
@@ -988,16 +1002,11 @@ function createGitErrorMessage(args: string[], result: GitCommandResult): string
   return result.stderr.trim() || `git ${args.join(' ')} failed with exit code ${result.exitCode}`;
 }
 
+// eslint-disable-next-line no-control-regex
+const DISALLOWED_PROGRESS_CHARACTERS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+
 function sanitizeProgressChunk(chunk: string): string {
-  let sanitized = '';
-
-  for (const character of chunk) {
-    const codePoint = character.codePointAt(0);
-
-    if (codePoint === 9 || codePoint === 10 || codePoint === 13 || (codePoint !== undefined && codePoint >= 32 && codePoint !== 127)) {
-      sanitized += character;
-    }
-  }
+  const sanitized = chunk.replace(DISALLOWED_PROGRESS_CHARACTERS, '');
 
   return sanitized.length <= maxProgressChunkCharacters
     ? sanitized
