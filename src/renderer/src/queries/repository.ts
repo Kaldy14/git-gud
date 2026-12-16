@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo } from 'react';
 
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 
-import { mergeCommitGraphMachines, mergeCommitGraphWorktrees } from '@shared/graph';
+import { mergeCommitGraphEnrichments } from '@shared/graph';
 import { isRepositoryUnavailableError } from '@shared/repositoryAvailability';
 import type {
   CommitGraphAvatarCandidate,
@@ -139,7 +139,7 @@ export function useCommitGraph(
   const machines = useCommitGraphMachines(repoPath);
   const selectGraph = useCallback(
     (page: CommitGraphPage) => mergeCommitGraphAvatarUrls(
-      mergeCommitGraphMachines(mergeCommitGraphWorktrees(page, worktrees.data), machines.data),
+      mergeCommitGraphEnrichments(page, worktrees.data, machines.data),
       avatarUrls
     ),
     [avatarUrls, machines.data, worktrees.data]

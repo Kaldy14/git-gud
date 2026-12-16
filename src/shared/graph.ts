@@ -69,22 +69,32 @@ export type CommitGraphWorktrees = {
 
 export function mergeCommitGraphWorktrees(page: CommitGraphPage, worktrees: CommitGraphWorktrees | undefined): CommitGraphPage {
   if (!worktrees || worktrees.repoPath !== page.repoPath) return page;
-  const rows = page.rows.filter((row) => row.node.kind !== 'wip' || !row.worktree || row.worktree.current);
-  if (worktrees.inputs.length === 0 && rows.length === page.rows.length) return page;
+  const hasExistingWorktreeWip = page.rows.some((row) => row.node.kind === 'wip' && Boolean(row.worktree) && !row.worktree?.current);
+  if (worktrees.inputs.length === 0 && !hasExistingWorktreeWip) return page;
 
+  const rows = hasExistingWorktreeWip
+    ? page.rows.filter((row) => row.node.kind !== 'wip' || !row.worktree || row.worktree.current)
+    : page.rows;
   const byBase = new Map<string, GraphCommitInput[]>();
   for (const input of worktrees.inputs) {
     const base = input.parentShas[0] ?? '';
-    const inputs = byBase.get(base) ?? [];
-    inputs.push(input);
-    byBase.set(base, inputs);
+    const existing = byBase.get(base);
+    if (existing) {
+      existing.push(input);
+    } else {
+      byBase.set(base, [input]);
+    }
   }
   const inputs: GraphCommitInput[] = [];
   for (const row of rows) {
     // Keep WIP tips ahead of stashes attached to the same commit.
     const base = row.node.kind === 'stash' ? row.parentShas[0] ?? '' : row.sha;
-    inputs.push(...byBase.get(base) ?? [], commitGraphRowToInput(row));
-    byBase.delete(base);
+    const attached = byBase.get(base);
+    if (attached) {
+      inputs.push(...attached);
+      byBase.delete(base);
+    }
+    inputs.push(commitGraphRowToInput(row));
   }
   for (const remaining of byBase.values()) inputs.push(...remaining);
   return { ...page, rows: buildCommitGraphRows(inputs) };
@@ -94,15 +104,23 @@ export function machineWipSha(machineId: string): string {
   return `machine-wip:${machineId}`;
 }
 
-export function mergeCommitGraphMachines(page: CommitGraphPage, machines: CommitGraphMachines | undefined): CommitGraphPage {
-  if (!machines || machines.repoPath !== page.repoPath) return page;
-  // A linked-worktree transition can seed this page with an already enriched
-  // graph. Replace its machine WIP rows, including when the latest snapshot is clean.
-  const rows = page.rows.filter((row) => !row.machineWip);
+function buildMachineWipInputs(machines: CommitGraphMachines): GraphCommitInput[] {
   const wipInputs: GraphCommitInput[] = [];
   for (const snapshot of machines.machines) {
     const status = snapshot.status;
     if (!status?.isDirty) continue;
+    const files: GraphFile[] = [];
+    for (const file of status.files) {
+      if (file.status === 'ignored') continue;
+      files.push({
+        path: file.path,
+        status: file.status === 'deleted'
+          ? 'deleted'
+          : file.status === 'added' || file.status === 'untracked' || file.status === 'copied'
+            ? 'added'
+            : 'modified'
+      });
+    }
     wipInputs.push({
       sha: machineWipSha(snapshot.machine.id),
       parentShas: status.branch.oid ? [status.branch.oid] : [],
@@ -119,28 +137,147 @@ export function mergeCommitGraphMachines(page: CommitGraphPage, machines: Commit
         checkedAt: snapshot.checkedAt,
         stale: !snapshot.current
       },
-      files: status.files.filter((file) => file.status !== 'ignored').map((file) => ({
-        path: file.path,
-        status: file.status === 'deleted' ? 'deleted' : file.status === 'added' || file.status === 'untracked' || file.status === 'copied' ? 'added' : 'modified'
-      }))
+      files
     });
   }
-  if (wipInputs.length === 0 && rows.length === page.rows.length) return page;
+  return wipInputs;
+}
 
+function machineWipRowsMatchInputs(
+  existingRows: readonly CommitGraphRow[],
+  wipInputs: readonly GraphCommitInput[]
+): boolean {
+  if (existingRows.length !== wipInputs.length) return false;
+  for (let i = 0; i < existingRows.length; i += 1) {
+    const row = existingRows[i];
+    const input = wipInputs[i];
+    const rowMeta = row.machineWip;
+    const inputMeta = input.machineWip;
+    if (!rowMeta || !inputMeta) return false;
+    if (
+      row.sha !== input.sha ||
+      (row.parentShas[0] ?? '') !== (input.parentShas[0] ?? '') ||
+      rowMeta.name !== inputMeta.name ||
+      rowMeta.branch !== inputMeta.branch ||
+      rowMeta.stale !== inputMeta.stale ||
+      (rowMeta.stale && rowMeta.checkedAt !== inputMeta.checkedAt)
+    ) {
+      return false;
+    }
+    const inputFiles = input.files ?? [];
+    if (row.files.length !== inputFiles.length) return false;
+    for (let f = 0; f < row.files.length; f += 1) {
+      if (row.files[f].path !== inputFiles[f].path || row.files[f].status !== inputFiles[f].status) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+export function mergeCommitGraphMachines(page: CommitGraphPage, machines: CommitGraphMachines | undefined): CommitGraphPage {
+  if (!machines || machines.repoPath !== page.repoPath) return page;
+  const wipInputs = buildMachineWipInputs(machines);
+  const existingMachineRows: CommitGraphRow[] = [];
+  for (const row of page.rows) {
+    if (row.machineWip) existingMachineRows.push(row);
+  }
+  if (wipInputs.length === 0 && existingMachineRows.length === 0) return page;
+  if (existingMachineRows.length > 0 && machineWipRowsMatchInputs(existingMachineRows, wipInputs)) {
+    return page;
+  }
+
+  // A linked-worktree transition can seed this page with an already enriched
+  // graph. Replace its machine WIP rows, including when the latest snapshot is clean.
+  const rows = existingMachineRows.length > 0 ? page.rows.filter((row) => !row.machineWip) : page.rows;
   const byBase = new Map<string, GraphCommitInput[]>();
   for (const input of wipInputs) {
     const base = input.parentShas[0] ?? '';
-    byBase.set(base, [...byBase.get(base) ?? [], input]);
+    const existing = byBase.get(base);
+    if (existing) {
+      existing.push(input);
+    } else {
+      byBase.set(base, [input]);
+    }
   }
   const inputs: GraphCommitInput[] = [];
   for (const row of rows) {
     if (row.node.kind !== 'stash' && row.node.kind !== 'wip') {
-      inputs.push(...byBase.get(row.sha) ?? []);
-      byBase.delete(row.sha);
+      const attached = byBase.get(row.sha);
+      if (attached) {
+        inputs.push(...attached);
+        byBase.delete(row.sha);
+      }
     }
     inputs.push(commitGraphRowToInput(row));
   }
   for (const remaining of byBase.values()) inputs.push(...remaining);
+  return { ...page, rows: buildCommitGraphRows(inputs) };
+}
+
+/** Merge linked-worktree and remote-machine WIP rows in a single graph layout pass. */
+export function mergeCommitGraphEnrichments(
+  page: CommitGraphPage,
+  worktrees: CommitGraphWorktrees | undefined,
+  machines: CommitGraphMachines | undefined
+): CommitGraphPage {
+  const activeWorktrees = worktrees && worktrees.repoPath === page.repoPath ? worktrees : undefined;
+  const activeMachines = machines && machines.repoPath === page.repoPath ? machines : undefined;
+  if (!activeWorktrees && !activeMachines) return page;
+  if (!activeWorktrees) return mergeCommitGraphMachines(page, activeMachines);
+  if (!activeMachines) return mergeCommitGraphWorktrees(page, activeWorktrees);
+
+  const hasExistingWorktreeWip = page.rows.some((row) => row.node.kind === 'wip' && Boolean(row.worktree) && !row.worktree?.current);
+  const worktreesNeedMerge = activeWorktrees.inputs.length > 0 || hasExistingWorktreeWip;
+  const machineWipInputs = buildMachineWipInputs(activeMachines);
+  const existingMachineRows: CommitGraphRow[] = [];
+  for (const row of page.rows) {
+    if (row.machineWip) existingMachineRows.push(row);
+  }
+  const machinesUnchanged = existingMachineRows.length === 0
+    ? machineWipInputs.length === 0
+    : machineWipRowsMatchInputs(existingMachineRows, machineWipInputs);
+
+  if (!worktreesNeedMerge && machinesUnchanged) return page;
+  if (!worktreesNeedMerge) return mergeCommitGraphMachines(page, activeMachines);
+  if (machinesUnchanged && existingMachineRows.length === 0) return mergeCommitGraphWorktrees(page, activeWorktrees);
+
+  const worktreeByBase = new Map<string, GraphCommitInput[]>();
+  for (const input of activeWorktrees.inputs) {
+    const base = input.parentShas[0] ?? '';
+    const existing = worktreeByBase.get(base);
+    if (existing) existing.push(input);
+    else worktreeByBase.set(base, [input]);
+  }
+  const machineByBase = new Map<string, GraphCommitInput[]>();
+  for (const input of machineWipInputs) {
+    const base = input.parentShas[0] ?? '';
+    const existing = machineByBase.get(base);
+    if (existing) existing.push(input);
+    else machineByBase.set(base, [input]);
+  }
+
+  const inputs: GraphCommitInput[] = [];
+  for (const row of page.rows) {
+    if (row.machineWip) continue;
+    if (row.node.kind === 'wip' && row.worktree && !row.worktree.current) continue;
+    const worktreeBase = row.node.kind === 'stash' ? row.parentShas[0] ?? '' : row.sha;
+    const attachedWorktrees = worktreeByBase.get(worktreeBase);
+    if (attachedWorktrees) {
+      inputs.push(...attachedWorktrees);
+      worktreeByBase.delete(worktreeBase);
+    }
+    if (row.node.kind !== 'stash' && row.node.kind !== 'wip') {
+      const attachedMachines = machineByBase.get(row.sha);
+      if (attachedMachines) {
+        inputs.push(...attachedMachines);
+        machineByBase.delete(row.sha);
+      }
+    }
+    inputs.push(commitGraphRowToInput(row));
+  }
+  for (const remaining of worktreeByBase.values()) inputs.push(...remaining);
+  for (const remaining of machineByBase.values()) inputs.push(...remaining);
   return { ...page, rows: buildCommitGraphRows(inputs) };
 }
 
@@ -167,57 +304,116 @@ export function commitGraphRowToInput(row: CommitGraphRow): GraphCommitInput {
   };
 }
 
+const EMPTY_GRAPH_FILES: GraphFile[] = [];
+
 export function buildCommitGraphRows(commits: GraphCommitInput[]): CommitGraphRow[] {
   const expectedByLane: Array<string | undefined> = [];
   const styleByLane: Array<GraphRailStyle | undefined> = [];
-  const rows: CommitGraphRow[] = [];
-  let previousDay: string | undefined;
+  const expectedLanesBySha = new Map<string, number[]>();
+  const initialsCache = new Map<string, string>();
+  const colorCache = new Map<string, string>();
+  const rows: CommitGraphRow[] = new Array(commits.length);
+  let previousDay = -1;
 
-  for (const commit of commits) {
-    const matchingLanes = findMatchingLanes(expectedByLane, commit.sha);
-    const lane = matchingLanes[0] ?? firstFreeLane(expectedByLane);
+  for (let commitIndex = 0; commitIndex < commits.length; commitIndex += 1) {
+    const commit = commits[commitIndex];
+    const matchingLanes = expectedLanesBySha.get(commit.sha);
+    const lane = matchingLanes !== undefined && matchingLanes.length > 0
+      ? matchingLanes[0]
+      : firstFreeLane(expectedByLane);
     const rails = buildIncomingRails(expectedByLane, styleByLane, matchingLanes, lane);
 
-    for (const matchingLane of matchingLanes) {
-      styleByLane[matchingLane] = undefined;
+    if (matchingLanes !== undefined) {
+      expectedLanesBySha.delete(commit.sha);
+      for (let i = 0; i < matchingLanes.length; i += 1) {
+        const matchingLane = matchingLanes[i];
+        styleByLane[matchingLane] = undefined;
 
-      if (matchingLane !== lane) {
-        expectedByLane[matchingLane] = undefined;
+        if (matchingLane !== lane) {
+          expectedByLane[matchingLane] = undefined;
+        }
       }
     }
 
-    const [firstParent, ...additionalParents] = uniqueParents(commit.parentShas);
+    const parentShas = commit.parentShas;
     const isSyntheticTip = commit.kind === 'wip' || commit.kind === 'stash';
+    let firstParent: string | undefined;
+    let additionalParents: string[] | undefined;
+
+    if (parentShas.length === 1) {
+      firstParent = parentShas[0] || undefined;
+    } else if (parentShas.length > 1) {
+      const unique = uniqueParents(parentShas);
+      firstParent = unique[0];
+      if (unique.length > 1) {
+        additionalParents = unique;
+      }
+    }
 
     if (firstParent) {
       expectedByLane[lane] = firstParent;
-      styleByLane[lane] = isSyntheticTip
-        ? { color: commit.colorOverride ?? laneColor(lane), dashed: true }
-        : undefined;
-      rails.push({ type: 'startBottom', lane, ...styleByLane[lane] });
+      addExpectedLane(expectedLanesBySha, firstParent, lane);
+      if (isSyntheticTip) {
+        const style: GraphRailStyle = { color: commit.colorOverride ?? laneColor(lane), dashed: true };
+        styleByLane[lane] = style;
+        rails.push({ type: 'startBottom', lane, color: style.color, dashed: style.dashed });
+      } else {
+        styleByLane[lane] = undefined;
+        rails.push({ type: 'startBottom', lane });
+      }
     } else {
       expectedByLane[lane] = undefined;
       styleByLane[lane] = undefined;
     }
 
-    for (const parentSha of additionalParents) {
-      const parentLane = laneForParent(expectedByLane, parentSha, lane);
-      expectedByLane[parentLane] = parentSha;
-      styleByLane[parentLane] = undefined;
-      rails.push({ type: 'curveOut', from: lane, to: parentLane });
+    if (additionalParents !== undefined) {
+      for (let i = 1; i < additionalParents.length; i += 1) {
+        const parentSha = additionalParents[i];
+        const parentLane = laneForParent(expectedByLane, expectedLanesBySha, parentSha, lane);
+        if (expectedByLane[parentLane] !== parentSha) {
+          expectedByLane[parentLane] = parentSha;
+          addExpectedLane(expectedLanesBySha, parentSha, parentLane);
+        }
+        styleByLane[parentLane] = undefined;
+        rails.push({ type: 'curveOut', from: lane, to: parentLane });
+      }
     }
 
     trimTrailingFreeLanes(expectedByLane, styleByLane);
 
     const displayDate = commit.committedAt ?? commit.authoredAt;
-    const day = dayKey(displayDate);
-    const dateMarker = day && day !== previousDay ? formatDateMarker(displayDate) : undefined;
-
-    if (day) {
-      previousDay = day;
+    let validDate: Date | undefined;
+    if (displayDate) {
+      const parsed = new Date(displayDate);
+      if (!Number.isNaN(parsed.getTime())) {
+        validDate = parsed;
+      }
     }
 
-    rows.push({
+    let dateMarker: string | undefined;
+    if (validDate) {
+      const day = validDate.getFullYear() * 10000 + (validDate.getMonth() + 1) * 100 + validDate.getDate();
+      if (day !== previousDay) {
+        dateMarker = dateMarkerFormatter.format(validDate);
+        previousDay = day;
+      }
+    }
+
+    const initialsKey = commit.authorName || commit.authorEmail || commit.sha;
+    let authorInitials = initialsCache.get(initialsKey);
+    if (authorInitials === undefined) {
+      authorInitials = initials(initialsKey);
+      initialsCache.set(initialsKey, authorInitials);
+    }
+
+    const colorKey = commit.authorEmail ?? commit.authorName;
+    let computedAuthorColor = colorCache.get(colorKey);
+    if (computedAuthorColor === undefined) {
+      computedAuthorColor = authorColor(colorKey);
+      colorCache.set(colorKey, computedAuthorColor);
+    }
+
+    const row: CommitGraphRow = {
       sha: commit.sha,
       parentShas: commit.parentShas,
       subject: commit.subject,
@@ -225,14 +421,14 @@ export function buildCommitGraphRows(commits: GraphCommitInput[]): CommitGraphRo
       author: {
         name: commit.authorName,
         email: commit.authorEmail,
-        initials: initials(commit.authorName || commit.authorEmail || commit.sha),
-        color: authorColor(commit.authorEmail ?? commit.authorName),
+        initials: authorInitials,
+        color: computedAuthorColor,
         avatarUrl: commit.authorAvatarUrl,
         fallbackAvatarUrl: commit.authorAvatarFallbackUrl
       },
       authoredAt: commit.authoredAt,
       committedAt: commit.committedAt,
-      dateLabel: commit.dateLabel ?? formatDateLabel(displayDate),
+      dateLabel: commit.dateLabel ?? (validDate ? dateLabelFormatter.format(validDate) : ''),
       node: {
         lane,
         kind: commit.kind ?? (commit.parentShas.length > 1 ? 'merge' : 'commit')
@@ -241,11 +437,18 @@ export function buildCommitGraphRows(commits: GraphCommitInput[]): CommitGraphRo
       rails,
       refs: commit.refs,
       worktree: commit.worktree,
-      ...(commit.machineWip ? { machineWip: commit.machineWip } : {}),
-      ...(commit.unpushedOn?.length ? { unpushedOn: commit.unpushedOn } : {}),
       dateMarker,
-      files: commit.files ?? []
-    });
+      files: commit.files ?? EMPTY_GRAPH_FILES
+    };
+
+    if (commit.machineWip) {
+      row.machineWip = commit.machineWip;
+    }
+    if (commit.unpushedOn?.length) {
+      row.unpushedOn = commit.unpushedOn;
+    }
+
+    rows[commitIndex] = row;
   }
 
   return rows;
@@ -318,70 +521,93 @@ export function uniqueRelativeDateMarkerLabels(
 function buildIncomingRails(
   expectedByLane: Array<string | undefined>,
   styleByLane: Array<GraphRailStyle | undefined>,
-  matchingLanes: number[],
+  matchingLanes: number[] | undefined,
   nodeLane: number
 ): GraphRailSegment[] {
-  const matchingSet = new Set(matchingLanes);
   const rails: GraphRailSegment[] = [];
+  const matchCount = matchingLanes?.length ?? 0;
+  const singleMatchLane = matchCount === 1 ? matchingLanes![0] : -1;
+  const matchingSet = matchCount > 3 ? new Set(matchingLanes) : undefined;
 
   for (let lane = 0; lane < expectedByLane.length; lane += 1) {
-    const expectedSha = expectedByLane[lane];
-
-    if (!expectedSha) {
+    if (expectedByLane[lane] === undefined) {
       continue;
     }
 
     const style = styleByLane[lane];
+    let isMatch = false;
+    if (matchCount === 1) {
+      isMatch = lane === singleMatchLane;
+    } else if (matchCount > 1) {
+      isMatch = matchingSet !== undefined ? matchingSet.has(lane) : matchingLanes!.includes(lane);
+    }
 
-    if (matchingSet.has(lane)) {
-      rails.push(
-        lane === nodeLane
-          ? { type: 'stopTop', lane, ...style }
-          : { type: 'curveIn', from: lane, to: nodeLane, ...style }
-      );
+    if (isMatch) {
+      if (lane === nodeLane) {
+        rails.push(style ? { type: 'stopTop', lane, color: style.color, dashed: style.dashed } : { type: 'stopTop', lane });
+      } else {
+        rails.push(
+          style
+            ? { type: 'curveIn', from: lane, to: nodeLane, color: style.color, dashed: style.dashed }
+            : { type: 'curveIn', from: lane, to: nodeLane }
+        );
+      }
       continue;
     }
 
-    rails.push({ type: 'through', lane, ...style });
+    rails.push(style ? { type: 'through', lane, color: style.color, dashed: style.dashed } : { type: 'through', lane });
   }
 
   return rails;
 }
 
-function findMatchingLanes(expectedByLane: Array<string | undefined>, sha: string): number[] {
-  const lanes: number[] = [];
-
-  for (let lane = 0; lane < expectedByLane.length; lane += 1) {
-    if (expectedByLane[lane] === sha) {
-      lanes.push(lane);
-    }
+function addExpectedLane(expectedLanesBySha: Map<string, number[]>, sha: string, lane: number): void {
+  const lanes = expectedLanesBySha.get(sha);
+  if (lanes === undefined) {
+    expectedLanesBySha.set(sha, [lane]);
+    return;
   }
-
-  return lanes;
+  // Maintain ascending lane order so matchingLanes[0] is always the smallest lane.
+  let insertAt = lanes.length;
+  while (insertAt > 0 && lanes[insertAt - 1] > lane) {
+    insertAt -= 1;
+  }
+  if (insertAt > 0 && lanes[insertAt - 1] === lane) {
+    return;
+  }
+  lanes.splice(insertAt, 0, lane);
 }
 
 function firstFreeLane(expectedByLane: Array<string | undefined>): number {
-  const lane = expectedByLane.findIndex((expectedSha) => expectedSha === undefined);
-
-  if (lane !== -1) {
-    return lane;
+  for (let lane = 0; lane < expectedByLane.length; lane += 1) {
+    if (expectedByLane[lane] === undefined) {
+      return lane;
+    }
   }
 
   expectedByLane.push(undefined);
   return expectedByLane.length - 1;
 }
 
-function laneForParent(expectedByLane: Array<string | undefined>, parentSha: string, avoidLane: number): number {
-  const existingLane = expectedByLane.findIndex((expectedSha, lane) => lane !== avoidLane && expectedSha === parentSha);
-
-  if (existingLane !== -1) {
-    return existingLane;
+function laneForParent(
+  expectedByLane: Array<string | undefined>,
+  expectedLanesBySha: Map<string, number[]>,
+  parentSha: string,
+  avoidLane: number
+): number {
+  const existingLanes = expectedLanesBySha.get(parentSha);
+  if (existingLanes !== undefined) {
+    for (let i = 0; i < existingLanes.length; i += 1) {
+      if (existingLanes[i] !== avoidLane) {
+        return existingLanes[i];
+      }
+    }
   }
 
-  const freeLane = expectedByLane.findIndex((expectedSha, lane) => lane !== avoidLane && expectedSha === undefined);
-
-  if (freeLane !== -1) {
-    return freeLane;
+  for (let lane = 0; lane < expectedByLane.length; lane += 1) {
+    if (lane !== avoidLane && expectedByLane[lane] === undefined) {
+      return lane;
+    }
   }
 
   expectedByLane.push(undefined);
@@ -389,6 +615,13 @@ function laneForParent(expectedByLane: Array<string | undefined>, parentSha: str
 }
 
 function uniqueParents(parentShas: string[]): string[] {
+  if (parentShas.length === 2) {
+    const first = parentShas[0];
+    const second = parentShas[1];
+    if (first && second && first !== second) {
+      return parentShas;
+    }
+  }
   return [...new Set(parentShas.filter(Boolean))];
 }
 
@@ -430,56 +663,10 @@ function hashString(value: string): number {
   return hash;
 }
 
-function dayKey(value: string | undefined): string | undefined {
-  if (!value) {
-    return undefined;
-  }
-
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return undefined;
-  }
-
-  return [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, '0'),
-    String(date.getDate()).padStart(2, '0')
-  ].join('-');
-}
-
 function localDayStart(date: Date): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
 function relativeUnitLabel(value: number, unit: 'week' | 'month' | 'year'): string {
   return `${value} ${unit}${value === 1 ? '' : 's'} ago`;
-}
-
-function formatDateLabel(value: string | undefined): string {
-  if (!value) {
-    return '';
-  }
-
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return '';
-  }
-
-  return dateLabelFormatter.format(date);
-}
-
-function formatDateMarker(value: string | undefined): string | undefined {
-  if (!value) {
-    return undefined;
-  }
-
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return undefined;
-  }
-
-  return dateMarkerFormatter.format(date);
 }

@@ -4,6 +4,7 @@ import {
   buildCommitGraphRows,
   MACHINE_COLOR,
   machineWipSha,
+  mergeCommitGraphEnrichments,
   mergeCommitGraphMachines,
   mergeCommitGraphWorktrees,
   laneColor,
@@ -394,6 +395,43 @@ describe('machine graph enrichment', () => {
     const enriched = mergeCommitGraphMachines(page, machines(status('base', true)));
     expect(mergeCommitGraphMachines(enriched, machines(status('base', false)))).toEqual(page);
     expect(mergeCommitGraphMachines(enriched, { repoPath: '/repo', refsChanged: false, machines: [] })).toEqual(page);
+  });
+
+  it('reuses the existing page when an online machine poll only advances checkedAt', () => {
+    const first = mergeCommitGraphMachines(page, machines(status('base', true), true));
+    const nextPoll: CommitGraphMachines = {
+      ...machines(status('base', true), true),
+      machines: [{ ...machines(status('base', true), true).machines[0], checkedAt: '2026-10-20T10:00:15.000Z' }]
+    };
+    expect(mergeCommitGraphMachines(first, nextPoll)).toBe(first);
+
+    const staleFirst = mergeCommitGraphMachines(page, machines(status('base', true), false));
+    const staleLater: CommitGraphMachines = {
+      ...machines(status('base', true), false),
+      machines: [{ ...machines(status('base', true), false).machines[0], checkedAt: '2026-10-20T10:05:00.000Z' }]
+    };
+    const staleUpdated = mergeCommitGraphMachines(staleFirst, staleLater);
+    expect(staleUpdated).not.toBe(staleFirst);
+    expect(staleUpdated.rows.find((row) => row.machineWip)?.machineWip?.checkedAt).toBe('2026-10-20T10:05:00.000Z');
+  });
+
+  it('fuses worktree and machine enrichments identically to sequential merges', () => {
+    const worktrees = {
+      repoPath: '/repo',
+      inputs: [{
+        sha: 'wip:/linked',
+        parentShas: ['head'],
+        subject: '// WIP',
+        authorName: 'linked',
+        kind: 'wip' as const,
+        worktree: { path: '/linked', branch: 'feat', current: false },
+        files: [{ path: 'wt.ts', status: 'added' as const }]
+      }]
+    };
+    const machineData = machines(status('base', true), true);
+    expect(mergeCommitGraphEnrichments(page, worktrees, machineData)).toEqual(
+      mergeCommitGraphMachines(mergeCommitGraphWorktrees(page, worktrees), machineData)
+    );
   });
 
   it('shows dirty machine checkouts before their first commit', () => {
