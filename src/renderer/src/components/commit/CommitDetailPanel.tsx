@@ -66,6 +66,7 @@ import {
 type CommitDetailPanelProps = {
   repoPath?: string;
   row?: CommitGraphRow;
+  isHistoryLoading?: boolean;
   hasNoCommits?: boolean;
   selectedShas?: string[];
   parentSha?: string;
@@ -113,6 +114,7 @@ const MAX_COMMIT_MESSAGE_EDITOR_HEIGHT = 520;
 export function CommitDetailPanel({
   repoPath,
   row,
+  isHistoryLoading = false,
   hasNoCommits = false,
   selectedShas = [],
   parentSha,
@@ -395,16 +397,19 @@ export function CommitDetailPanel({
     return (
       <aside className="commit-detail-panel relative flex min-h-0 shrink-0 flex-col overflow-hidden border-l border-[var(--border)] bg-[var(--bg-sidebar)]" style={{ width: normalizeDetailPanelWidth(width) }} aria-label="Commit details">
         {resizeHandle}
-        <div className="flex h-10 shrink-0 items-center justify-end border-b border-[var(--border)] px-2">
-          <button className="icon-btn" type="button" onClick={onToggleCollapsed} aria-label="Collapse commit details" title="Collapse commit details">
-            <PanelRightClose size={15} />
+        <div className="flex h-9 shrink-0 items-center justify-end border-b border-[var(--border)] px-3">
+          {isHistoryLoading && !hasNoCommits ? <span className="history-placeholder mr-auto w-32" aria-hidden="true" /> : null}
+          <button className="icon-btn h-7 w-7" type="button" onClick={onToggleCollapsed} aria-label="Collapse commit details" title="Collapse commit details">
+            <PanelRightClose size={14} />
           </button>
         </div>
-        <div className="grid flex-1 place-items-center px-8 text-center text-xs leading-5 text-[var(--text-3)]">
-          {hasNoCommits
-            ? 'Changes you make in this folder appear here, ready to stage and commit.'
-            : 'Select a commit to inspect its message, author, and changed files.'}
-        </div>
+        {isHistoryLoading && !hasNoCommits ? <CommitDetailSkeleton /> : (
+          <div className="grid flex-1 place-items-center px-8 text-center text-xs leading-5 text-[var(--text-3)]">
+            {hasNoCommits
+              ? 'Changes you make in this folder appear here, ready to stage and commit.'
+              : 'Select a commit to inspect its message, author, and changed files.'}
+          </div>
+        )}
       </aside>
     );
   }
@@ -581,9 +586,7 @@ export function CommitDetailPanel({
       />
 
       {isDetailLoading && !detail ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <PanelMessage icon={<Loader2 size={15} className="animate-spin" />} label="Loading details…" />
-        </div>
+        <CommitDetailSkeleton />
       ) : detailErrorMessage ? (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="px-6 py-8" role="alert">
@@ -2663,13 +2666,31 @@ function collectDirectoryPaths(nodes: ChangedFileTreeNode[]): string[] {
   return paths;
 }
 
-function PanelMessage({ icon, label }: { icon: ReactElement; label: string }): ReactElement {
+function CommitDetailSkeleton(): ReactElement {
   return (
-    <div className="grid min-h-[120px] place-items-center px-6 py-8 text-center text-xs leading-5 text-[var(--text-3)]">
-      <span className="flex items-center gap-2">
-        {icon}
-        {label}
-      </span>
+    <div className="commit-detail-skeleton min-h-0 overflow-hidden" role="status">
+      <span className="sr-only">Loading details…</span>
+      <div aria-hidden="true">
+        <div className="grid gap-3 border-b border-[var(--border)] px-4 py-6">
+          <span className="history-placeholder w-11/12" />
+          <span className="history-placeholder w-2/3" />
+        </div>
+        <div className="flex items-center gap-3 border-b border-[var(--border)] px-4 py-5">
+          <span className="history-placeholder history-placeholder-avatar" />
+          <div className="grid flex-1 gap-2">
+            <span className="history-placeholder w-1/3" />
+            <span className="history-placeholder w-3/4" />
+          </div>
+        </div>
+        <div className="px-4 py-2">
+          {[68, 84, 57, 75, 62, 88, 52].map((width) => (
+            <div className="flex h-8 items-center gap-2" key={width}>
+              <span className="history-placeholder w-2" />
+              <span className="history-placeholder" style={{ width: `${width}%` }} />
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

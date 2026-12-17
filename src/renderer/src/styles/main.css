@@ -2284,6 +2284,73 @@ code,
   opacity: 0.38;
 }
 
+/* Keep the history still during a tab switch. The grid and rail follow the loaded rows. */
+.graph-skeleton,
+.commit-detail-skeleton {
+  pointer-events: none;
+  mask-image: linear-gradient(to bottom, black 36%, transparent 100%);
+}
+
+.history-placeholder {
+  display: block;
+  height: 9px;
+  max-width: 46rem;
+  border-radius: var(--radius-xs);
+  background: rgb(255 255 255 / 0.085);
+}
+
+.graph-skeleton {
+  --skeleton-line: color-mix(in srgb, var(--accent-2) 23%, var(--bg-graph));
+}
+
+.graph-skeleton-ref {
+  height: 20px;
+  border-radius: var(--radius-row);
+  background: color-mix(in srgb, var(--accent-2) 10%, var(--bg-graph));
+}
+
+.graph-skeleton-link {
+  flex: 1;
+  height: 1px;
+  background: var(--skeleton-line);
+}
+
+.graph-skeleton-rail {
+  position: relative;
+  width: 2px;
+  height: 100%;
+  transform: translateX(-1px);
+  background: var(--skeleton-line);
+}
+
+.graph-skeleton-rail::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--skeleton-line);
+  border-radius: 50%;
+  background: var(--bg-surface);
+}
+
+.graph-skeleton > div > :first-child .graph-skeleton-rail {
+  background: linear-gradient(transparent 50%, var(--skeleton-line) 50%);
+}
+
+.graph-skeleton > div > :first-child .graph-skeleton-ref {
+  background: var(--skeleton-line);
+}
+
+.history-placeholder-avatar {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+}
+
 /* Hollow nodes fill with --graph-node-fill so a rail stops at the ring without painting a dark
    disc on a highlighted row. Each row state below sets --graph-row-fill as its background. */
 .graph-row {
@@ -2376,6 +2443,7 @@ code,
 }
 
 .ref-cell {
+  container-type: inline-size;
   position: relative;
   z-index: 2;
   display: flex;
@@ -2385,9 +2453,53 @@ code,
   gap: 4px;
 }
 
-.graph-row-shell:has(> .group:hover),
+/* Keep the tag above the following row's selection, but below open stacks. */
+.graph-row-shell:has(.ref-branch-tag) {
+  z-index: 1;
+}
+
+.graph-row-shell:has(.ref-stack:hover),
 .graph-row-shell:has(.ref-chip:focus-visible) {
   z-index: 40;
+}
+
+.ref-branch-tag {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+
+.ref-attached-tag {
+  position: absolute;
+  left: 0;
+  display: flex;
+  width: max-content;
+  max-width: calc(100% - 18px);
+}
+
+/* In a narrow column keep the version and run result readable beside the curve. */
+@container (max-width: 133px) {
+  .ref-attached-tag .ref-chip:has(.tag-run-icon) {
+    padding-inline: 4px;
+    gap: 3px;
+  }
+
+  .ref-attached-tag .ref-chip:has(.tag-run-icon) .lucide-tag {
+    display: none;
+  }
+}
+
+.graph-tag-connector {
+  position: absolute;
+  top: calc(50% - 1px);
+  left: 0;
+  pointer-events: none;
+}
+
+.ref-branch-tag .ref-chip:is(:hover, :focus-visible) {
+  flex: none;
+  max-width: calc(100vw - 24px);
 }
 
 /* Hover lives on this box because it stays hit-testable while the summary is
@@ -2438,7 +2550,7 @@ code,
   top: 1px;
 }
 
-.ref-stack:is(:hover, :has(.ref-chip:focus-visible)) .ref-stack-summary {
+.ref-stack[data-has-overflow='true']:is(:hover, :has(.ref-chip:focus-visible)) .ref-stack-summary {
   visibility: hidden;
 }
 
@@ -2489,6 +2601,68 @@ button.ref-chip {
 
 .ref-chip-extra-icon {
   opacity: 0.76;
+}
+
+.tag-run-icon,
+.tag-run-label {
+  color: var(--text-3);
+}
+
+.tag-run-icon {
+  flex: none;
+}
+
+.tag-run-icon:is([data-tone='success'], [data-tone='danger']) {
+  padding: 1px;
+  border-radius: 50%;
+  background: var(--success-text);
+  color: var(--bg-graph);
+}
+
+.tag-run-icon[data-tone='danger'] {
+  background: var(--danger-text);
+}
+
+.tag-run-label[data-tone='success'] {
+  color: var(--success-text);
+}
+
+.tag-run-label[data-tone='danger'] {
+  color: var(--danger-text);
+}
+
+.tag-run-icon[data-tone='queued'] {
+  color: var(--warning-text);
+}
+
+:is(.tag-run-icon, .tag-run-label)[data-tone='running'] {
+  color: var(--info-text);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tag-run-icon[data-tone='running'] {
+    animation: spin 1s linear infinite;
+  }
+}
+
+.tag-run-tooltip {
+  z-index: 100;
+  display: grid;
+  gap: 8px;
+  max-width: min(440px, 85vw);
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-popover);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.3);
+  color: var(--text-1);
+  font-size: var(--text-sm);
+  line-height: var(--leading-label);
+}
+
+.tag-run-tooltip .ml-auto {
+  padding-left: 12px;
+  white-space: nowrap;
 }
 
 /* Other machines (view-only mirrors). Amber is reserved for machine identity, never a lane color. */

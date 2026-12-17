@@ -6,6 +6,8 @@ import type {
   GitHubActionsRuns,
   GitHubActionsRunFilters,
   GitHubActionsRunsInput,
+  GitHubTagRun,
+  GitHubTagRunsInput,
   GitHubPullRequestActionResult,
   GitHubPullRequestCategory,
   GitHubPullRequestCheckOutcome,
@@ -298,6 +300,55 @@ export async function loadGitHubRepositories(profileId: string): Promise<GitHubR
   );
 
   return parseGitHubRepositoriesResponse(raw);
+}
+
+// A release can be far outside the recent runs page. Ask for the tagged commits
+// directly, without scanning repository history or triggering dashboard alerts.
+export async function loadGitHubTagRuns(input: GitHubTagRunsInput): Promise<GitHubTagRun[][]> {
+  const context = await getGitHubContext(input.profileId);
+  const variables: Record<string, string> = { owner: input.owner, repository: input.repository };
+  const commits = input.tags.map(({ sha }, index) => {
+    variables[`sha${index}`] = sha;
+    return `c${index}: object(oid: $sha${index}) { ... on Commit {
+      checkSuites(last: 20) { nodes {
+        branch { name }
+        status conclusion
+        workflowRun { event runNumber workflow { databaseId name } }
+      } }
+    } }`;
+  });
+  const parameters = input.tags.map((_, index) => `$sha${index}: GitObjectID!`);
+  const raw = await runGitHubJson(context, ['api', '--hostname', context.host, 'graphql', '--input', '-'], {
+    query: `query($owner: String!, $repository: String!, ${parameters.join(', ')}) {
+      repository(owner: $owner, name: $repository) { ${commits.join('\n')} }
+    }`,
+    variables
+  });
+  const repository = readRecord(nestedValue(readRecord(raw, 'tag runs'), ['data', 'repository']), 'repository');
+  return input.tags.map(({ name }, index) =>
+    parseGitHubTagRuns(nestedValue(repository, [`c${index}`, 'checkSuites', 'nodes']), name)
+  );
+}
+
+export function parseGitHubTagRuns(nodes: unknown, tag: string): GitHubTagRun[] {
+  const latest = new Map<number, GitHubTagRun>();
+  if (!Array.isArray(nodes)) return [];
+
+  for (const suite of nodes) {
+    if (!isRecord(suite) || readNestedOptionalString(suite, ['branch', 'name']) !== tag) continue;
+    const run = nestedRecord(suite, ['workflowRun']);
+    if (!run || !['push', 'workflow_dispatch', 'release', 'create'].includes(String(run.event))) continue;
+    const id = readOptionalNumber(nestedValue(run, ['workflow', 'databaseId']));
+    const runNumber = readOptionalNumber(run.runNumber);
+    if (id === undefined || runNumber === undefined || (latest.get(id)?.runNumber ?? -1) >= runNumber) continue;
+    latest.set(id, {
+      name: readNestedOptionalString(run, ['workflow', 'name']) ?? 'Workflow',
+      runNumber,
+      status: normalizeWorkflowRunStatus(readOptionalString(suite.status)),
+      conclusion: normalizeWorkflowRunConclusion(readOptionalString(suite.conclusion))
+    });
+  }
+  return [...latest.values()];
 }
 
 export async function loadGitHubActionsRuns(input: GitHubActionsRunsInput): Promise<GitHubActionsRuns> {

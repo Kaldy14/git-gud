@@ -3,6 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { validateIpcArgs } from './ipcValidation';
 
 describe('IPC argument validation', () => {
+  it('bounds tag queries and requires full commit IDs', () => {
+    const tag = { name: 'v1', sha: 'a'.repeat(40) };
+    const input = { profileId: 'p', owner: 'acme', repository: 'widgets', tags: [tag] };
+    expect(validateIpcArgs('github:tag-runs', [input])).toEqual([input]);
+    for (const tags of [[], Array(26).fill(tag), [{ ...tag, sha: 'HEAD' }], [{ ...tag, name: '' }]]) {
+      expect(() => validateIpcArgs('github:tag-runs', [{ ...input, tags }])).toThrow();
+    }
+  });
+
   it('accepts a release tag name without allowing the caller to choose the target or remote', () => {
     expect(validateIpcArgs('repo:create-release', ['/repo', {
       name: 'v1.0.1', targetSha: 'HEAD', pushRemote: 'elsewhere'

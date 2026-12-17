@@ -154,6 +154,7 @@ const api: RendererApi = {
   getPortainerStackImages: (input) => invoke('portainer:stack-images', input),
   getGitHubRepositories: (profileId) => invoke('github:repositories', profileId),
   getGitHubActionsRuns: (input) => invoke('github:actions-runs', input),
+  getGitHubTagRuns: (input) => invoke('github:tag-runs', input),
   getGitHubWorkflowRunDetail: (input) =>
     invoke('github:workflow-run-detail', input),
   getGitHubWorkflowRunFailedLog: (input) =>

@@ -149,6 +149,7 @@ import {
 import type { ExternalApplication } from '@shared/externalApplications';
 import type { MenuCommand } from '@shared/menuCommands';
 import {
+  gitHubTagRepository,
   indexPullRequestsByBranch,
   repositoryMatchesGitHubRepository,
   repositoryMatchesPullRequest
@@ -789,9 +790,11 @@ export function WorkspaceShell(): ReactElement {
       ),
     [repositoryQuery.data?.worktrees]
   );
-  const tagPushRemote =
-    repositoryQuery.data?.remotes.find((remote) => remote.name === 'origin')?.name ??
-    repositoryQuery.data?.remotes[0]?.name;
+  const tagRemote =
+    repositoryQuery.data?.remotes.find((remote) => remote.name === 'origin') ??
+    repositoryQuery.data?.remotes[0];
+  const tagPushRemote = tagRemote?.name;
+  const tagRepository = gitHubTagRepository(tagRemote, activeGitHubProfile?.githubHost);
   const repositoryTags = repositoryQuery.data?.refs.tags;
   const suggestedTagName = useMemo(
     () => suggestNextTagName(repositoryTags ?? []),
@@ -4524,6 +4527,9 @@ export function WorkspaceShell(): ReactElement {
               ) : (
                 <GraphView
                   rows={graphRows}
+                  tagRunSource={connectedGitHubProfileId && tagRepository
+                    ? { profileId: connectedGitHubProfileId, ...tagRepository }
+                    : undefined}
                   linkedWorktreeBranches={linkedWorktreeBranches}
                   selectedSha={selectedRow?.sha}
                   bulkSelectedShas={activeBulkSelectedShas}
@@ -4607,6 +4613,7 @@ export function WorkspaceShell(): ReactElement {
                 <CommitDetailPanel
                   repoPath={activeTab.path}
                   row={selectedRow}
+                  isHistoryLoading={graphQuery.isLoading && !repairPrompt}
                   hasNoCommits={hasNoCommits}
                   selectedShas={selectedCommitShas}
                   parentSha={parentSha}

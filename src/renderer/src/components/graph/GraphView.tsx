@@ -59,6 +59,7 @@ import {
   roundedRailCurveOutPath
 } from '@renderer/components/graph/graphGeometry';
 import {
+  canExpandGraphTag,
   graphBranchCheckoutLocation,
   graphOverrideColor,
   graphRowAriaLabel,
@@ -66,6 +67,9 @@ import {
   type GraphBranchCheckoutLocation
 } from '@renderer/components/graph/graphRowPresentation';
 import { WipStatusCounts } from '@renderer/components/graph/WipStatusCounts';
+import { TagRunStatus, TagRunTooltip } from '@renderer/components/graph/TagRunStatus';
+import { workflowRunPresentation } from '@renderer/components/dashboard/workflowRunPresentation';
+import { useGraphTagRuns, type TagRunSource } from '@renderer/queries/graphTagRuns';
 import { isNearGraphBottom } from '@renderer/components/graph/graphLoadMore';
 import { describeWipWorktree } from '@renderer/components/graph/worktreePresentation';
 import { BranchContextMenuItems } from '@renderer/components/operations/BranchContextMenuItems';
@@ -91,6 +95,7 @@ import type {
   CommitGraphRow,
   GitBranchRef,
   GitHubPullRequestSummary,
+  GitHubTagRun,
   GitRemoteBranchRef,
   GitStashRefInput,
   GitTagDeleteInput,
@@ -102,6 +107,7 @@ import type {
 } from '@shared/types';
 
 const ROW_HEIGHT = 30;
+const TAG_OFFSET = 24;
 const GRAPH_RAIL_STROKE_WIDTH = 2;
 const GRAPH_NODE_EDGE_INSET = 12;
 const GRAPH_COLUMN_WIDTH_STORAGE_KEY = 'git-gud:graph-column-preferences:v3';
@@ -120,6 +126,7 @@ type GraphViewport = {
 
 type GraphViewProps = {
   rows: CommitGraphRow[];
+  tagRunSource?: TagRunSource;
   linkedWorktreeBranches: ReadonlySet<string>;
   localBranches?: readonly GitBranchRef[];
   remoteBranches?: readonly GitRemoteBranchRef[];
@@ -227,6 +234,7 @@ type TagCreationState = {
 
 export function GraphView({
   rows,
+  tagRunSource,
   linkedWorktreeBranches,
   localBranches,
   remoteBranches,
@@ -333,7 +341,8 @@ export function GraphView({
   );
   const refCellWidth = columnWidths.refs;
   const gridTemplateColumns = graphGridTemplate(refCellWidth, graphWidth, visibleColumns);
-  const currentDateMarker = scrolledDateMarker ?? dateMarkersByRow[0];
+  const isLoadingHistory = isLoading && !hasNoCommits && !repairPrompt && rows.length === 0;
+  const currentDateMarker = rows.length ? scrolledDateMarker ?? dateMarkersByRow[0] : undefined;
   const commitSearchIndex = useMemo(
     () => (isSearchOpen ? buildCommitSearchIndex(rows) : []),
     [isSearchOpen, rows]
@@ -363,6 +372,14 @@ export function GraphView({
     overscan: largeRepoMode ? 8 : 24
   });
   const virtualRows = rowVirtualizer.getVirtualItems();
+  const viewportTop = rowVirtualizer.scrollOffset ?? 0;
+  const viewportBottom = viewportTop + (rowVirtualizer.scrollRect?.height ?? 0);
+  const visibleTags = tagRunSource ? virtualRows.flatMap(({ index, start, end }) => {
+    if (end <= viewportTop || start >= viewportBottom) return [];
+    const row = rows[index];
+    return row?.refs?.flatMap((ref) => ref.kind === 'tag' ? [{ name: ref.label, sha: row.sha }] : []) ?? [];
+  }) : [];
+  const tagRuns = useGraphTagRuns(tagRunSource, visibleTags);
   const canAutoLoadMore =
     hasMore && !isLoadingMore && !loadMoreErrorMessage && !isLoading && !repairPrompt && rows.length > 0;
   const loadMoreRef = useRef(onLoadMore);
@@ -869,6 +886,7 @@ export function GraphView({
                 Refresh failed
               </span>
             ) : null}
+            {isLoadingHistory ? <span className="history-placeholder w-20" aria-hidden="true" /> : null}
             {currentDateMarker ? <span className="truncate text-[var(--text-2)]">{currentDateMarker}</span> : null}
           </span>
         </span>
@@ -917,8 +935,8 @@ export function GraphView({
         onScroll={handleListScroll}
         className={repairPrompt ? 'hidden' : 'min-h-0 flex-1 overflow-x-hidden overflow-y-auto outline-none [scrollbar-gutter:stable]'}
       >
-        {isLoading && rows.length === 0 ? (
-          <GraphMessage icon={<GitCommit size={15} />} label="Loading commit history…" />
+        {isLoadingHistory ? (
+          <GraphSkeleton gridTemplateColumns={gridTemplateColumns} visibleColumns={visibleColumns} />
         ) : errorMessage && rows.length === 0 ? (
           <GraphMessage icon={<RefreshCw size={15} />} label={errorMessage} />
         ) : rows.length === 0 ? (
@@ -932,10 +950,17 @@ export function GraphView({
             <div className="relative" style={{ height: rowVirtualizer.getTotalSize() }}>
               {virtualRows.map((virtualRow) => {
                 const row = rows[virtualRow.index];
-
                 if (!row) {
                   return null;
                 }
+
+                const nextRow = rows[virtualRow.index + 1];
+                const visibleRefs = row.node.kind === 'wip' || !row.refs?.length ? [] : coalesceRemotePeers(row.refs, tagRuns);
+                // Overscan keeps offscreen rows mounted. Never leave a tag visible without its commit.
+                const showTagBelow =
+                  canExpandGraphTag(visibleRefs, nextRow) &&
+                  virtualRow.start >= viewportTop && virtualRow.end + TAG_OFFSET <= viewportBottom &&
+                  row.sha !== tagCreation?.targetSha && nextRow?.sha !== tagCreation?.targetSha;
 
                 return (
                   <div
@@ -949,6 +974,8 @@ export function GraphView({
                   >
                     <GraphRowView
                       row={row}
+                      visibleRefs={visibleRefs}
+                      showTagBelow={showTagBelow}
                       linkedWorktreeBranches={linkedWorktreeBranches}
                       graphWidth={graphWidth}
                       graphContentWidth={graphContentWidth}
@@ -1110,6 +1137,8 @@ export function GraphView({
 
 type GraphRowViewProps = {
   row: CommitGraphRow;
+  visibleRefs: RefChipDisplay[];
+  showTagBelow: boolean;
   linkedWorktreeBranches: ReadonlySet<string>;
   graphWidth: number;
   graphContentWidth: number;
@@ -1213,6 +1242,8 @@ function GraphColumnResizeHandle({
 
 function GraphRowView({
   row,
+  visibleRefs,
+  showTagBelow,
   linkedWorktreeBranches,
   graphWidth,
   graphContentWidth,
@@ -1240,8 +1271,9 @@ function GraphRowView({
   const overrideColor = graphOverrideColor(row.colorOverride);
   const nodeColor = overrideColor ?? laneColor(row.node.lane);
   const isWip = row.node.kind === 'wip';
-  const visibleRefs = isWip ? [] : (row.refs ?? []);
   const graphLaneX = graphLaneViewportX(row.node.lane, graphWidth, graphScrollLeft);
+  const nodeX = refCellWidth + graphLaneX;
+  const tagRise = TAG_OFFSET - (row.node.kind === 'merge' ? 4 : 6);
   const refColor = overrideColor ? hexToRgba(nodeColor, 0.3) : laneRefColor(row.node.lane);
   const currentRefColor = overrideColor ?? laneRefColor(row.node.lane, true);
   const hasRefConnector = visibleRefs.some((ref) => ref.kind === 'branch' || ref.kind === 'remote' || ref.kind === 'tag' || ref.kind === 'machine');
@@ -1274,12 +1306,25 @@ function GraphRowView({
         />
       ) : null}
 
-      {hasRefConnector ? (
+      {showTagBelow ? (
+        <svg
+          className="graph-tag-connector"
+          width={nodeX}
+          height={TAG_OFFSET + GRAPH_RAIL_STROKE_WIDTH}
+          stroke={nodeColor}
+          strokeWidth={GRAPH_RAIL_STROKE_WIDTH}
+          fill="none"
+          aria-hidden="true"
+        >
+          <path d={`M 12 1 H ${nodeX}`} />
+          <path d={`M 12 ${TAG_OFFSET + 1} H ${refCellWidth - 22} c 16 0 16 -${tagRise} 32 -${tagRise} H ${nodeX}`} />
+        </svg>
+      ) : hasRefConnector ? (
         <span
           className="graph-ref-connector"
           style={{
             left: 12,
-            width: Math.max(0, refCellWidth + graphLaneX - 12),
+            width: nodeX - 12,
             height: hasCurrentBranch ? GRAPH_RAIL_STROKE_WIDTH : undefined,
             background: hasCurrentBranch ? nodeColor : refColor
           }}
@@ -1294,7 +1339,8 @@ function GraphRowView({
           <WorktreeChipView worktree={row.worktree} color={refColor} />
         ) : (
           <RefChipStack
-            refs={visibleRefs}
+            displayRefs={visibleRefs}
+            showTagBelow={showTagBelow}
             linkedWorktreeBranches={linkedWorktreeBranches}
             color={refColor}
             currentColor={currentRefColor}
@@ -1631,13 +1677,15 @@ function hexToRgba(hex: string, alpha: number): string {
 }
 
 type RefChipDisplay = GraphRefChip & {
+  tagRuns?: GitHubTagRun[];
   remotePeerLabels?: string[];
   /** Machines whose same-named local branch points at this commit. */
   machinePeers?: GraphMachine[];
 };
 
 function RefChipStack({
-  refs,
+  displayRefs,
+  showTagBelow,
   linkedWorktreeBranches,
   color,
   currentColor,
@@ -1646,7 +1694,8 @@ function RefChipStack({
   onBranchContextMenu,
   onTagContextMenu
 }: {
-  refs: GraphRefChip[];
+  displayRefs: RefChipDisplay[];
+  showTagBelow: boolean;
   linkedWorktreeBranches: ReadonlySet<string>;
   color: string;
   currentColor: string;
@@ -1655,11 +1704,37 @@ function RefChipStack({
   onBranchContextMenu: (event: MouseEvent<HTMLElement>, ref: GraphRefChip) => void;
   onTagContextMenu: (event: MouseEvent<HTMLElement>, tagName: string) => void;
 }): ReactElement | null {
-  const displayRefs = coalesceRemotePeers(refs);
   const [primaryRef, ...overflowRefs] = displayRefs;
 
   if (!primaryRef) {
     return null;
+  }
+
+  function renderChip(chip: RefChipDisplay): ReactElement {
+    return (
+      <RefChipView
+        key={`${chip.kind}:${chip.label}:${chip.machine?.id ?? ''}`}
+        chip={chip}
+        linkedWorktreeBranches={linkedWorktreeBranches}
+        color={color}
+        currentColor={currentColor}
+        pendingRef={pendingRef}
+        onRefClick={onRefClick}
+        onBranchContextMenu={onBranchContextMenu}
+        onTagContextMenu={onTagContextMenu}
+      />
+    );
+  }
+
+  if (showTagBelow && overflowRefs[0]) {
+    return (
+      <div className="ref-branch-tag">
+        {renderChip(primaryRef)}
+        <div className="ref-attached-tag" style={{ top: TAG_OFFSET }}>
+          {renderChip(overflowRefs[0])}
+        </div>
+      </div>
+    );
   }
 
   const title = displayRefs.flatMap(refChipTitleLines).join('\n');
@@ -1668,16 +1743,7 @@ function RefChipStack({
   return (
     <div className="ref-stack" data-has-overflow={hasOverflowRefs}>
       <div className="ref-stack-summary">
-        <RefChipView
-          chip={primaryRef}
-          linkedWorktreeBranches={linkedWorktreeBranches}
-          color={color}
-          currentColor={currentColor}
-          pendingRef={pendingRef}
-          onRefClick={onRefClick}
-          onBranchContextMenu={onBranchContextMenu}
-          onTagContextMenu={onTagContextMenu}
-        />
+        {renderChip(primaryRef)}
         {hasOverflowRefs ? (
           <span
             className="ref-overflow"
@@ -1690,19 +1756,7 @@ function RefChipStack({
       </div>
       {hasOverflowRefs ? (
         <div className="ref-stack-expanded">
-          {displayRefs.map((chip) => (
-            <RefChipView
-              key={`${chip.kind}:${chip.label}:${chip.machine?.id ?? ''}`}
-              chip={chip}
-              linkedWorktreeBranches={linkedWorktreeBranches}
-              color={color}
-              currentColor={currentColor}
-              pendingRef={pendingRef}
-              onRefClick={onRefClick}
-              onBranchContextMenu={onBranchContextMenu}
-              onTagContextMenu={onTagContextMenu}
-            />
-          ))}
+          {displayRefs.map(renderChip)}
         </div>
       ) : null}
     </div>
@@ -1728,7 +1782,7 @@ function RefChipView({
   onBranchContextMenu: (event: MouseEvent<HTMLElement>, ref: GraphRefChip) => void;
   onTagContextMenu: (event: MouseEvent<HTMLElement>, tagName: string) => void;
 }): ReactElement {
-  const { kind, label, remotePeerLabels, machinePeers } = chip;
+  const { kind, label, remotePeerLabels, machinePeers, tagRuns } = chip;
   const hasRemotePeer = (remotePeerLabels?.length ?? 0) > 0;
   const checkoutLocation = graphBranchCheckoutLocation(chip, linkedWorktreeBranches);
   const isCurrentBranch = checkoutLocation === 'current';
@@ -1758,7 +1812,8 @@ function RefChipView({
   const content = (
     <>
       {leadingIcon}
-      <span className="ref-chip-label" title={label}>{displayLabel}</span>
+      <span className="ref-chip-label" title={tagRuns ? undefined : label}>{displayLabel}</span>
+      {tagRuns ? <TagRunStatus runs={tagRuns} /> : null}
       {kind === 'branch' ? (
         isLinkedWorktree ? (
           <TreePine size={13} className="ref-chip-extra-icon" aria-hidden="true" />
@@ -1783,7 +1838,7 @@ function RefChipView({
     );
   }
 
-  return (
+  const button = (
     <button
       type="button"
       className="ref-chip"
@@ -1793,14 +1848,16 @@ function RefChipView({
         isPending
           ? `Switching to ${label}…`
           : kind === 'tag'
-            ? `${title}\nRight-click for tag actions.`
+            ? tagRuns ? undefined : `${title}\nRight-click for tag actions.`
           : isLinkedWorktree
             ? `${title}\nDouble-click to open its worktree. Right-click for branch actions.`
             : isCurrentBranch
               ? `${title}\nRight-click for branch actions.`
               : `${title}\nDouble-click to ${kind === 'remote' ? 'pull or checkout' : 'checkout'}.${kind === 'branch' ? ' Right-click for branch actions.' : ''}`
       }
-      aria-label={ariaLabel}
+      aria-label={tagRuns
+        ? `${ariaLabel}, GitHub Actions, ${tagRuns.map((run) => `${run.name} ${workflowRunPresentation(run).label}`).join(', ')}`
+        : ariaLabel}
       aria-haspopup={kind === 'tag' ? 'menu' : undefined}
       aria-busy={isPending ? true : undefined}
       onClick={(event) => {
@@ -1818,9 +1875,10 @@ function RefChipView({
       {content}
     </button>
   );
+  return tagRuns ? <TagRunTooltip tag={label} runs={tagRuns}>{button}</TagRunTooltip> : button;
 }
 
-function coalesceRemotePeers(refs: GraphRefChip[]): RefChipDisplay[] {
+function coalesceRemotePeers(refs: GraphRefChip[], tagRuns: ReadonlyMap<string, GitHubTagRun[]>): RefChipDisplay[] {
   const localBranchLabels = new Set(refs.filter((ref) => ref.kind === 'branch').map((ref) => ref.label));
   const remotePeersByLocalBranch = new Map<string, string[]>();
 
@@ -1853,7 +1911,8 @@ function coalesceRemotePeers(refs: GraphRefChip[]): RefChipDisplay[] {
     if (host) machinePeersByHost.set(host, [...machinePeersByHost.get(host) ?? [], ref.machine]);
   }
 
-  return refs.flatMap((ref) => {
+  return refs.flatMap<RefChipDisplay>((ref) => {
+    if (ref.kind === 'tag') return [{ ...ref, tagRuns: tagRuns.get(ref.label) }];
     if (ref.kind === 'remote' && localBranchLabels.has(branchNameFromRemoteRef(ref.label))) {
       return [];
     }
@@ -2224,6 +2283,45 @@ function useAvatarImageSource(
       }
     }
   };
+}
+
+// Fixed lengths keep the placeholders still across renders while refs and worktrees arrive.
+const SKELETON_SUBJECT_WIDTHS = [78, 92, 54, 72, 85, 63, 94, 48, 81, 69, 89, 57];
+
+function GraphSkeleton({
+  gridTemplateColumns,
+  visibleColumns
+}: Pick<GraphRowViewProps, 'gridTemplateColumns' | 'visibleColumns'>): ReactElement {
+  return (
+    <div role="status" className="graph-skeleton max-h-full overflow-hidden">
+      <span className="sr-only">Loading commit history…</span>
+      <div aria-hidden="true">
+        {Array.from({ length: 32 }, (_, index) => {
+          const subjectWidth = SKELETON_SUBJECT_WIDTHS[index % SKELETON_SUBJECT_WIDTHS.length];
+          const refWidth = index === 0 ? 88 : index % 5 === 3 ? 96 : undefined;
+          return (
+            <div className="grid items-center" style={{ gridTemplateColumns, height: ROW_HEIGHT }} key={index}>
+              <div className="flex items-center pl-3">
+                {refWidth ? (
+                  <>
+                    <span className="graph-skeleton-ref" style={{ width: refWidth }} />
+                    <span className="graph-skeleton-link" style={{ marginRight: -LANE_X0 }} />
+                  </>
+                ) : null}
+              </div>
+              <div className="graph-skeleton-rail" style={{ marginLeft: LANE_X0 }} />
+              <div className="px-3">
+                <span className="history-placeholder" style={{ width: `${subjectWidth}%` }} />
+              </div>
+              {visibleColumns.author ? <span className="history-placeholder mx-3" style={{ width: `${subjectWidth * 0.75}%` }} /> : null}
+              {visibleColumns.date ? <span className="history-placeholder mx-3" /> : null}
+              {visibleColumns.sha ? <span className="history-placeholder mx-3" /> : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 function GraphMessage({ icon, label, hint }: { icon: ReactElement; label: string; hint?: string }): ReactElement {

@@ -21,6 +21,7 @@ import {
   gitHubWorkflowRunJobsArgs,
   mergeGitHubPullRequestReviewPlanContext,
   parseGitHubWorkflowRuns,
+  parseGitHubTagRuns,
   parseGitHubWorkflowJobGraph,
   parseGitHubWorkflowRunJobsResponse,
   parseGitHubInboxResponse,
@@ -38,6 +39,37 @@ import {
   searchGitHubActionsRunPages,
   selectGitHubReviewContextFiles
 } from './github';
+
+describe('GitHub Actions for graph tags', () => {
+  const release = {
+    branch: { name: 'v1' },
+    status: 'COMPLETED',
+    conclusion: 'FAILURE',
+    workflowRun: { event: 'push', runNumber: 8, workflow: { databaseId: 1, name: 'Release' } }
+  };
+
+  it('ignores checks for the same commit from other refs, PRs and non-Action apps', () => {
+    expect(parseGitHubTagRuns([
+      { ...release, branch: { name: 'main' } },
+      { ...release, workflowRun: { ...release.workflowRun, event: 'pull_request' } },
+      { ...release, workflowRun: null }
+    ], 'v1')).toEqual([]);
+    expect(parseGitHubTagRuns(undefined, 'v1')).toEqual([]);
+  });
+
+  it('keeps the newest run of each workflow for the tag, independent of suite order', () => {
+    expect(parseGitHubTagRuns([
+      release,
+      { ...release, conclusion: 'SUCCESS', workflowRun: { ...release.workflowRun, runNumber: 7 } },
+      { ...release, status: 'IN_PROGRESS', conclusion: null, workflowRun: {
+        event: 'workflow_dispatch', runNumber: 2, workflow: { databaseId: 2, name: 'Publish' }
+      } }
+    ], 'v1')).toEqual([
+      { name: 'Release', runNumber: 8, status: 'completed', conclusion: 'failure' },
+      { name: 'Publish', runNumber: 2, status: 'in-progress', conclusion: undefined }
+    ]);
+  });
+});
 
 describe('GitHub pull request reviewer requests', () => {
   it('parses and sorts collaborator and team candidates', () => {

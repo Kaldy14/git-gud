@@ -8,10 +8,22 @@ import type {
 } from '@shared/types';
 
 import {
+  gitHubTagRepository,
   indexPullRequestsByBranch,
   repositoryMatchesGitHubRepository,
   repositoryMatchesPullRequest
 } from './pullRequestBranches';
+
+describe('tag workflow repository', () => {
+  it('matches the push host to the connected profile and accepts SSH and HTTPS', () => {
+    const remote = { name: 'origin', fetchUrl: 'git@github.com:Acme/Widgets.git' };
+    expect(gitHubTagRepository(remote)).toEqual({ owner: 'acme', repository: 'widgets' });
+    const fork = { ...remote, pushUrl: 'https://code.example.org/team/widgets.git' };
+    expect(gitHubTagRepository(fork)).toBeUndefined();
+    expect(gitHubTagRepository(fork, 'code.example.org')).toEqual({ owner: 'team', repository: 'widgets' });
+    expect(gitHubTagRepository(undefined)).toBeUndefined();
+  });
+});
 
 describe('pull request branch matching', () => {
   it('matches a local branch only within the repository identified by its remotes', () => {

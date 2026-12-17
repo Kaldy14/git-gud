@@ -89,6 +89,7 @@ import { findBaseRepositoryForMissingWorktree } from './git/repositoryRecovery';
 import { listExternalApplications } from './externalApplications';
 import {
   loadGitHubActionsRuns,
+  loadGitHubTagRuns,
   loadGitHubWorkflowRunDetail,
   loadGitHubWorkflowRunFailedLog,
   loadGitHubPullRequestDetail,
@@ -853,6 +854,7 @@ export function registerIpcHandlers(
     loadPortainerStackImages(input)
   );
   handle('github:repositories', (_event, profileId) => loadGitHubRepositories(profileId));
+  handle('github:tag-runs', (_event, input) => loadGitHubTagRuns(input));
   handle('github:actions-runs', async (_event, input) => {
     const runs = await loadGitHubActionsRuns(input);
     const observation = recordDashboardActionRuns(input, runs);

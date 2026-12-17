@@ -1067,6 +1067,15 @@ export type GitHubActionsRunFilters = {
   includeMyPullRequests: boolean;
 };
 
+export type GitHubTagRunsInput = {
+  profileId: string;
+  owner: string;
+  repository: string;
+  tags: Pick<GitTagRef, 'name' | 'sha'>[];
+};
+
+export type GitHubTagRun = Pick<GitHubWorkflowRun, 'name' | 'runNumber' | 'status' | 'conclusion'>;
+
 export type GitHubActionsTileView = 'runs' | 'pull-requests';
 
 export type GitHubActionsRunsInput = {

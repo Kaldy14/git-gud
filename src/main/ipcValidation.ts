@@ -3,6 +3,7 @@ import { assertMachineFilePath } from './git/parsers/machine';
 import type { ArtifactCleanupInput, BranchCleanupInput, BranchCleanupOptions } from '@shared/maintenance';
 import { parseBugRequest } from '@shared/bugFinder';
 import type { PullRequestTourContext } from '@shared/pullRequestTour';
+import { MAX_GITHUB_TAG_RUN_BATCH } from '@shared/ipc';
 import type {
   IpcChannelMap,
   IpcChannelName,
@@ -28,6 +29,7 @@ import type {
   GitHubPullRequestLocator,
   GitHubPullRequestConflictInput,
   GitHubActionsRunsInput,
+  GitHubTagRunsInput,
   GitHubActionsRunFilters,
   GitHubActionsTileView,
   GitHubWorkflowRunFailureInput,
@@ -286,6 +288,8 @@ const validators = {
     readOnlyArg(args, 'github:repositories', 'profileId', readNonEmptyString),
   'github:actions-runs': (args) =>
     readOnlyArg(args, 'github:actions-runs', 'input', readGitHubActionsRunsInput),
+  'github:tag-runs': (args) =>
+    readOnlyArg(args, 'github:tag-runs', 'input', readGitHubTagRunsInput),
   'github:workflow-run-detail': (args) =>
     readOnlyArg(
       args,
@@ -950,6 +954,22 @@ function readPortainerStackImagesInput(value: unknown): PortainerStackImagesInpu
       record.refresh === undefined
         ? undefined
         : readBoolean(record.refresh, 'refresh')
+  };
+}
+
+function readGitHubTagRunsInput(value: unknown): GitHubTagRunsInput {
+  const record = readRecord(value, 'GitHub tag runs input');
+  if (!Array.isArray(record.tags) || !record.tags.length || record.tags.length > MAX_GITHUB_TAG_RUN_BATCH) {
+    throw new Error(`Expected between 1 and ${MAX_GITHUB_TAG_RUN_BATCH} tags.`);
+  }
+  return {
+    profileId: readNonEmptyLimitedString(record.profileId, 'profileId', 128),
+    owner: readGitHubName(record.owner, 'owner'),
+    repository: readGitHubName(record.repository, 'repository'),
+    tags: record.tags.map((entry) => {
+      const tag = readRecord(entry, 'tag');
+      return { name: readNonEmptyLimitedString(tag.name, 'name', 1024), sha: readFullObjectId(tag.sha, 'sha') };
+    })
   };
 }
 

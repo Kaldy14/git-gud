@@ -4,7 +4,7 @@ import type { CommitGraphRow } from '@shared/types';
 
 import { laneColor } from '@shared/graph';
 
-import { graphBranchCheckoutLocation, graphOverrideColor, graphRowAriaLabel, readableTextOn } from './graphRowPresentation';
+import { canExpandGraphTag, graphBranchCheckoutLocation, graphOverrideColor, graphRowAriaLabel, readableTextOn } from './graphRowPresentation';
 
 const baseRow: CommitGraphRow = {
   sha: 'a'.repeat(40),
@@ -59,6 +59,29 @@ describe('graph row accessible labels', () => {
     expect(graphRowAriaLabel(baseRow)).toBe(
       `Initial state, WIP Counts Test, Today, ${'a'.repeat(7)}`
     );
+  });
+});
+
+describe('graph tag expansion', () => {
+  const branch = { kind: 'branch', label: 'main' } as const;
+  const tag = { kind: 'tag', label: 'v1' } as const;
+
+  it('shows a single tag below a local or remote branch when the next cell is free', () => {
+    expect(canExpandGraphTag([branch, tag], baseRow)).toBe(true);
+    expect(canExpandGraphTag([{ kind: 'remote', label: 'origin/main' }, tag], baseRow)).toBe(true);
+  });
+
+  it('keeps the count at the end of history and above occupied cells', () => {
+    expect(canExpandGraphTag([branch, tag], undefined)).toBe(false);
+    expect(canExpandGraphTag([branch, tag], { ...baseRow, refs: [tag] })).toBe(false);
+    expect(canExpandGraphTag([branch, tag], { ...baseRow, node: { kind: 'wip', lane: 0 } })).toBe(false);
+  });
+
+  it('leaves other kinds of overflow in the stack', () => {
+    const otherTag = { kind: 'tag', label: 'v2' } as const;
+    expect(canExpandGraphTag([branch, { kind: 'branch', label: 'other' }], baseRow)).toBe(false);
+    expect(canExpandGraphTag([tag, otherTag], baseRow)).toBe(false);
+    expect(canExpandGraphTag([branch, tag, otherTag], baseRow)).toBe(false);
   });
 });
 

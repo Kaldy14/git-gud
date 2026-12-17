@@ -60,6 +60,14 @@ function relativeLuminance(hex: string): number | undefined {
 
 export type GraphBranchCheckoutLocation = 'current' | 'linked-worktree';
 
+/** Use the display refs, after matching local and remote branches have been combined. */
+export function canExpandGraphTag(refs: readonly GraphRefChip[], nextRow: CommitGraphRow | undefined): boolean {
+  return refs.length === 2 &&
+    (refs[0]?.kind === 'branch' || refs[0]?.kind === 'remote') &&
+    refs[1]?.kind === 'tag' &&
+    nextRow !== undefined && nextRow.node.kind !== 'wip' && !nextRow.refs?.length;
+}
+
 export function graphBranchCheckoutLocation(
   ref: Pick<GraphRefChip, 'current' | 'kind' | 'label'>,
   linkedWorktreeBranches: ReadonlySet<string>

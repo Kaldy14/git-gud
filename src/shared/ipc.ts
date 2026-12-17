@@ -42,6 +42,8 @@ import type {
   GitHubCliAccount,
   GitHubActionsRuns,
   GitHubActionsRunsInput,
+  GitHubTagRun,
+  GitHubTagRunsInput,
   GitHubWorkflowRunDetail,
   GitHubWorkflowRunFailureInput,
   GitHubPullRequestActionResult,
@@ -121,6 +123,8 @@ export type GitHubPullRequestJobStatesResult = {
   tours: PullRequestTourState[];
   bugFinders: BugFinderResult[];
 };
+
+export const MAX_GITHUB_TAG_RUN_BATCH = 25;
 
 export type IpcChannelMap = {
   'app:pull-request-deep-links-ready': {
@@ -611,6 +615,10 @@ export type IpcChannelMap = {
     args: [input: GitHubActionsRunsInput];
     result: GitHubActionsRuns;
   };
+  'github:tag-runs': {
+    args: [input: GitHubTagRunsInput];
+    result: GitHubTagRun[][];
+  };
   'github:workflow-run-detail': {
     args: [input: GitHubWorkflowRunFailureInput];
     result: GitHubWorkflowRunDetail;
@@ -854,6 +862,7 @@ export type RendererApi = {
   ) => Promise<PortainerStackImages>;
   getGitHubRepositories: (profileId: string) => Promise<GitHubRepositorySummary[]>;
   getGitHubActionsRuns: (input: GitHubActionsRunsInput) => Promise<GitHubActionsRuns>;
+  getGitHubTagRuns: (input: GitHubTagRunsInput) => Promise<GitHubTagRun[][]>;
   getGitHubWorkflowRunDetail: (
     input: GitHubWorkflowRunFailureInput
   ) => Promise<GitHubWorkflowRunDetail>;

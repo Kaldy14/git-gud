@@ -177,6 +177,13 @@ function pullRequestRepositoryKey(
   }
 }
 
+export function gitHubTagRepository(remote: GitRemote | undefined, host = 'github.com') {
+  const key = parseRepositoryKey(remote?.pushUrl ?? remote?.fetchUrl);
+  if (!key) return undefined;
+  const [remoteHost, owner, repository] = key.split('/');
+  return remoteHost === host.toLowerCase() && owner && repository ? { owner, repository } : undefined;
+}
+
 function parseRepositoryKey(remoteUrl: string | undefined): string | undefined {
   const value = remoteUrl?.trim();
 
