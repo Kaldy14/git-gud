@@ -1,150 +1,152 @@
 <div align="center">
   <img src="build/icon.png" alt="Git Gud icon" width="112" height="112">
   <h1>Git Gud</h1>
-  <p><strong>A fast, local-first desktop Git client.</strong></p>
-  <p>Supported on macOS, with experimental Windows builds.</p>
-  <p>Review whole changes as connected stories, then run everyday Git workflows without leaving your flow.</p>
-
+  <p><strong>A local-first desktop Git client for visual history and code review.</strong></p>
+  <p>Trace a change across files, stage individual hunks, and review GitHub pull requests alongside your local work.</p>
   <p>
-    <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-111827?logo=electron&logoColor=white" alt="macOS and Windows">
     <a href="https://github.com/Kaldy14/git-gud/releases/latest"><img src="https://img.shields.io/github/v/release/Kaldy14/git-gud?display_name=tag&label=release" alt="Latest Git Gud release"></a>
-    <img src="https://img.shields.io/badge/Electron-43-47848F?logo=electron&logoColor=white" alt="Electron 43">
-    <img src="https://img.shields.io/badge/React-19-149ECA?logo=react&logoColor=white" alt="React 19">
-    <img src="https://img.shields.io/badge/TypeScript-6-3178C6?logo=typescript&logoColor=white" alt="TypeScript 6">
+    <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-111827?logo=apple&amp;logoColor=white" alt="macOS on Apple Silicon">
+    <img src="https://img.shields.io/badge/Windows%20x64-experimental-595959" alt="Experimental Windows x64 build">
+  </p>
+  <p>
+    <a href="https://github.com/Kaldy14/git-gud/releases/latest">Download Git Gud</a> ·
+    <a href="#review-a-pull-request">Pull request review</a> ·
+    <a href="#dashboards">Dashboards</a> ·
+    <a href="#run-from-source">Run from source</a> ·
+    <a href="CHANGELOG.md">Changelog</a>
   </p>
 </div>
 
-![Git Gud whole pull-request review grouped by related changes](docs/images/pr-whole-change-review.png)
+![Git Gud commit graph with the hiking-time commit selected, its two changed files, and passing release tags](docs/images/git-gud-history.png)
 
-Git Gud is a focused desktop Git client inspired by the strongest parts of GitKraken's local workflow. It uses your installed Git, existing SSH agent, credential helpers, and repository configuration. Local repository work does not require a hosted account.
+*These screenshots show Git Gud running on Linux with a local example repository. GitHub activity, contributor identities, and AI tour text are simulated.*
 
-> [!IMPORTANT]
-> macOS is the fully supported release platform. GitHub Releases also include an experimental, unsigned Windows x64 portable executable; Windows-specific integrations have not yet been fully adapted or release-tested. Linux builds are not currently provided.
+## Get started
 
-## Review the change, not the file list
+1. [Download the latest release](https://github.com/Kaldy14/git-gud/releases/latest). The supported build is signed and notarized for Apple Silicon Macs. The Windows x64 portable executable is experimental and unsigned. There are no Intel Mac or Linux release builds.
+2. Make sure [Git](https://git-scm.com/) is on your `PATH`. Git Gud uses your Git configuration, SSH agent, and credential helpers. You can work locally without a hosted account.
+3. Drop a repository folder onto the window, or choose **Open**, **Clone**, or **Create**. Select a commit to inspect its files, or select **WIP** to work on uncommitted changes.
 
-Most Git clients present a pull request as an alphabetized stack of files. That is faithful to the patch, but it makes the reviewer reconstruct the change in their head. A single feature may begin in a migration, change a type or GraphQL field, pass through generated code, alter an implementation, and finish in tests several folders away.
+For pull requests and Actions, sign in with the [GitHub CLI](https://cli.github.com/) using `gh auth login`. In **Settings → Profiles**, create or edit a profile and select the detected account. Profiles keep Git identity, signing, SSH settings, tabs, recent repositories, and dashboards separate.
 
-Git Gud builds a deterministic review plan for the whole pull request. It splits the patch into hunks, reads TypeScript and GraphQL structure with Tree-sitter, and connects declarations, usages, renames, shared symbols, and matching schema fields. Related hunks become a change story even when they live in different files.
+## Follow a change across files
 
-Within each story, Git Gud puts storage changes and definitions first, followed by APIs, generated code, implementation, tests, and translations. Every changed hunk belongs to exactly one story. The confidence label explains how strong the connection is, while the file tree, search, filters, and unified or split diff remain available when file order is the better tool.
+In the Atlas example above, a commit changes how a trail planner estimates hiking time. Open **Context review** from the commit details to read the calculation in `duration.ts` alongside the code that uses it in `summary.ts`. A 5 km hike still takes an hour on flat ground. Climbing 600 meters adds another hour.
 
-The review plan appears immediately and does not depend on AI. The optional background guide uses that exact plan to summarize intent and suggest where to start, without replacing or reordering the underlying evidence.
+![Context review groups the new climbing-time calculation with the route summary that calls it](docs/images/git-gud-context-review.png)
 
-PR reviews save a local checkpoint after you see at least half the changed lines included by your filters. On return, unchanged chunks you fully saw are hidden; changed or directly related chunks stay visible. This uses deterministic patch matching and requires no AI setup. Checkpoints include patch text, stay on this machine, and retain up to 20 recent PRs within a storage limit.
+Context review works on a commit, a range, a branch, or your working directory. Git Gud uses Tree-sitter to find connections between TypeScript and GraphQL changes, including definitions, references, renames, and schema fields. It groups related hunks and shows definitions before their callers. This grouping runs locally without AI.
 
-Use the scope menu at the top of the review sidebar to switch between **Changes since review** and **Full PR**. Other filters still apply. **Filters** also lets you inspect replaced or removed patches and reset the saved review. A changed comparison base keeps all current code visible. The adjacent icons open all files, generate or open an AI brief, and run Bug finder.
+### Stage just the change you want
 
-Draft line, file, and reply comments stay local until the review is ready:
+Select a file under **Unstaged files** to stage or discard individual hunks. Select a staged file to inspect exactly what will go into the commit or to unstage a hunk. In this example, only the test for negative elevation readings is staged. The documentation and implementation edits stay in the working directory.
 
-![Git Gud pull-request review with local draft comments](docs/images/pr-comment-drafts-inline.png)
+![A test for negative elevation gain staged for commit while routes.md and duration.ts remain unstaged](docs/images/git-gud-diff.png)
 
-The final step publishes the selected decision and all local drafts together:
+## Review a pull request
 
-![Git Gud finish-review dialog with draft comments and review decision](docs/images/pr-review-submission.png)
+Open **Pull requests** to see review requests and PRs you authored, grouped by what needs attention. Use <kbd>J</kbd> and <kbd>K</kbd> to move between PRs and <kbd>H</kbd> and <kbd>L</kbd> to switch tabs.
 
-## Features
+**Overview** shows checks, merge requirements, reviewers, and unresolved threads. Here all five checks passed, but the PR still needs approval. **Conversation** collects the discussion, commits, and reviews.
 
-- **Whole-change review.** Review a commit, a selected commit range, the working directory, an entire branch, or a pull request as connected change stories. Use the resizable file tree, whole-review search, persistent filters, viewed progress, keyboard file navigation, expandable surrounding code, TypeScript definition previews, and unified or split diffs.
-- **Repository setup and workspaces.** Open an existing repository, drag repository folders onto the window, initialize a new one, or clone from a URL or GitHub repository name. Search recent repositories, keep several tabs open, reorder them, switch or reopen them with standard tab shortcuts, restore the last session and window layout, open the repository in a detected editor, terminal, or Finder, and recover a removed linked worktree by returning to its base repository.
-- **Readable history.** Browse a virtualized commit graph with local and remote branches, tags, linked worktrees, stashes, and working-directory rows. Search commits, select a range, inspect merge structure, and see staged, unstaged, untracked, and conflicted file counts before opening a diff.
-- **Precise working-copy control.** Stage, unstage, or discard files and individual diff hunks. File menus can stash, discard, ignore, copy the path, open or reveal the file, and jump to history or blame. Commit staged work, amend `HEAD`, edit the current `HEAD` message, or generate a message from the staged diff and recent repository style.
-- **Pull-request review.** Work from a GitHub inbox grouped by next action. Inspect status, checks, commits, threaded discussion, review history, merge conflicts, and image attachments beside the diff. Draft line or file comments and replies locally, then comment, approve, request changes, or merge with the methods enabled by the repository.
-- **Pull-request worktrees and links.** Open the exact pull-request head in an isolated managed worktree without switching the main checkout, then launch it in a detected editor or terminal. Copy a shareable Git Gud link to reopen the same review. Dirty managed worktrees are preserved instead of being removed.
-- **Branches, remotes, and releases.** Organize slash-delimited branch names as folders, create or rename branches, set upstreams, and push a selected branch without checking it out. Add, edit, fetch, rename, or remove remotes. Create annotated tags, use calendar-based tag suggestions, push a branch and its suggested tag together, and delete local or remote branches and tags with scoped confirmation.
-- **Repository maintenance.** Clean up old branches, stashes, and worktrees with simple rules or advanced search and selection. Review branch integration evidence, protect active work and mainlines, and confirm exact deletions with revision checks and retained recovery refs.
-- **Sync and stash workflows.** Choose fetch, merge-based pull, fast-forward-only pull, or rebase pull as the main sync action. Push the current branch, prune remote references, create selective stashes that include chosen tracked or untracked files, and apply, pop, or drop saved work.
-- **Rebase and conflict recovery.** Merge, cherry-pick ordered selections, revert, reset, and run standard or interactive rebases with reorder, reword, squash, fixup, and drop. The conflict resolver shows ours and theirs, supports per-marker choices and manual output editing, stages resolved files, and continues, skips, or aborts the active operation.
-- **GitHub Actions and Portainer dashboards.** Build profile-scoped dashboards from editable and reorderable tiles. GitHub Actions tiles can show recent runs for selected branches or tags, or group the latest workflow attempts for pull requests you authored. Open a run inside Git Gud to inspect its job graph, steps, and failed-step logs. Portainer tiles monitor Swarm and Compose stacks, replicas or containers, service health, and deployed images.
-- **Codex and AI assistance.** Install the Git Gud Agent Notes skill once, then let Codex attach occasional implementation context to changed lines from tasks started anywhere. Open selected diff lines as a prefilled Codex task without submitting it. Pull-request drafts can be copied as a bounded review prompt for use in Codex or another assistant. A locally installed Pi CLI powers optional background review walkthroughs and staged-diff commit-message generation.
-- **Safety, profiles, and updates.** Git mutations run in a per-repository queue with progress and cancellation. Destructive actions require confirmation, useful local operations record undo data, ignored local files are protected from overwrite, and rejected pushes can use a revision-checked force push with lease. Profiles isolate Git identity, signing, SSH, GitHub CLI settings, tabs, recent repositories, and dashboards. Packaged macOS releases update in the background and install only after an explicit restart.
+![Pull request overview showing five passing checks, required approval, a risk summary, and one unresolved thread](docs/images/pr-overview.png)
 
-## More screenshots
+### Choose how to read the patch
 
-### Commit history
+- **Tour** is an optional AI walkthrough. Choose **Write tour** to generate a risk summary for Overview and a set of steps. Select a point to jump to the lines behind it.
+- **Blocks** uses the same local grouping as Context review. Move between blocks with <kbd>[</kbd> and <kbd>]</kbd>, then press <kbd>V</kbd> to mark a block viewed.
+- **Code** puts the files in one scrollable diff. Switch between unified and split views, filter the tree, or open a dimmed file to reveal it without changing your filters.
 
-Read branches, remotes, tags, worktrees, stashes, and working-directory state in one virtualized graph without losing the selected commit's files and metadata.
+![Tour step comparing the old and new hiking times, with numbered points beside the relevant code](docs/images/pr-tour.png)
 
-![Git Gud commit history, branch graph, and commit details](docs/images/git-gud-history.png)
+### Keep your place and draft feedback
 
-### Live GitHub Actions dashboards
+Tour, Blocks, and Code share viewed progress, comments, and drafts. Add a line or file comment, or reply to a thread. In this example, the reviewer asks about negative elevation readings and the reply is still local.
 
-Create persistent dashboards for several projects, filter the runs shown by each tile, and see queued, running, and failed workflows update automatically. Open a run inside Git Gud to inspect its jobs, steps, and failure logs, or follow the link to GitHub.
+![Code tab with one file viewed and a local draft reply attached to the elevation calculation](docs/images/pr-comment-drafts-inline.png)
 
-![Git Gud live GitHub Actions dashboard](docs/images/git-gud-dashboard.png)
+Open **Review** to [check your drafts and choose a decision](docs/images/pr-review-submission.png). Send comments, approve, or request changes. **Copy review prompt** lets you take the drafts to another assistant without publishing them.
 
-### Portainer stack monitoring
+After you see at least half the changed lines included by your filters, Git Gud saves a local checkpoint. **Show → Since my last review** hides unchanged hunks you fully read and keeps changed or directly related code visible. **Whole pull request** restores the full scope. Other filters still apply. If the comparison base changes, the checkpoint hides nothing.
 
-Monitor Swarm and Compose stacks alongside delivery workflows, including service health, replicas or containers, image freshness, and links back to Portainer.
+Checkpoints include patch text and stay on this machine. Git Gud keeps up to 20 recent PRs within a storage limit. Use **Show → Reset saved review** to start over.
 
-![Git Gud Portainer stack dashboard showing service health and image status](docs/images/portainer-dashboard-e2e.png)
+### Try the code or share the review
 
-### Syntax-highlighted diffs
+- **Open in an editor or terminal** from the **…** menu. Git Gud checks out the reviewed revision in a separate managed worktree and preserves it if you make changes.
+- **Copy Git Gud link** opens the same PR in Git Gud when the recipient follows the link. To copy the GitHub URL, press <kbd>⌘</kbd> <kbd>Shift</kbd> <kbd>C</kbd> on macOS or <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>C</kbd> on Windows.
+- **Merge** offers the methods enabled by the repository. If the branch changes after you open the PR, refresh and review the new revision before merging.
 
-Inspect a commit without losing graph context. Switch between unified and split layouts, or drill into working-directory changes for staging.
+## Dashboards
 
-![Git Gud syntax-highlighted unified diff](docs/images/git-gud-diff.png)
+Add GitHub Actions tiles for the repositories you follow. Filter runs by branch or tag, or group the latest workflow attempts by PRs you authored. Open a failed run to follow job dependencies, inspect steps, and read the failure log.
 
-### Command palette
+![Four GitHub Actions tiles showing a failed map check, a running tile build, and recent successful runs](docs/images/git-gud-dashboard.png)
 
-Press <kbd>⌘</kbd> <kbd>P</kbd> to search actions, commits, branches, repositories, stashes, and worktrees from one keyboard-first surface.
+With Portainer Business Edition API access, you can also track Swarm and Compose stacks alongside Actions. Tiles show service health, replica or container counts, and deployed images.
 
-![Git Gud command palette searching for rebase workflows](docs/images/git-gud-command-palette.png)
+## More repository tools
+
+- **Navigate.** Press <kbd>⌘</kbd> <kbd>P</kbd> on macOS to search commands, commits, branches, repositories, stashes, and worktrees. Open several repositories in tabs and restore your workspace on launch.
+- **Sync and recover.** Choose fetch, merge, fast-forward only, or rebase for the sync button. Stash selected files, including untracked files. If a pull is blocked by local edits, review them or stash and retry from the operation log.
+- **Undo local work.** Git Gud queues operations per repository. The operation log shows progress, cancellation where available, and undo actions for supported changes. After a rejected push, a force push with lease checks the remote revision before replacing it.
+- **Edit history.** Cherry-pick a selection, revert a commit, or reorder, reword, squash, fix up, and drop commits in an interactive rebase. Resolve conflicts one marker at a time or edit the result manually.
+- **Branches and tags.** Push a branch without checking it out, manage remotes, and create annotated tags. **Release** fetches `origin/main`, tags that commit with the suggested version, and pushes the tag to `origin`. With GitHub connected, graph tags can show the status of their Actions runs.
+- **Other machines.** Under **Settings → Machines**, add an SSH host or choose a Tailscale device. Git Gud looks for the same repository path relative to the other computer’s home directory and shows its branches and uncommitted changes read-only.
 
 ## Repository maintenance
 
-Open **Actions → Repository maintenance…**, or search for **maintenance** in the command palette. The **Simple** view previews old merged local branches by default. Choose an age preset or a custom number of days, then enable any additional cleanup rules you want. Remote branches, likely integrated branches, age-only branch cleanup, stashes, and worktrees each require opting in. Valid age or comparison-branch changes refresh the preview automatically; **Review cleanup…** shows the exact items before deletion.
+Open **Actions → Repository maintenance…**, or search for **maintenance** in the command palette. **Simple** previews old merged local branches by default. Choose an age and opt into any additional cleanup rules. **Review cleanup…** shows the exact items before deletion.
+
+Removing a worktree deletes its directory, including ignored files such as dependencies and build output. Recovery refs preserve commits and stash changes. They cannot restore ignored files.
+
+<details>
+<summary>Selection rules, protected branches, and recovery</summary>
+
+Remote branches, likely integrated branches, age-only branch cleanup, stashes, and worktrees each require opting in. Valid age or comparison-branch changes refresh the preview automatically.
 
 Switch to **Advanced** to inspect branches, stashes, and worktrees individually. Search and filter the table, use its header checkbox to select all eligible visible rows, or Shift-click a row or checkbox to select a range. Local and remote branches have separate lists. Enable **Include not merged** to review age-only branch cleanup, or **Show protected and recent** to see excluded items. Each cleanup handles up to 100 branches and 100 stashes and worktrees combined.
 
-Equivalent patches can indicate rebase or cherry-pick, and an unchanged merge result can indicate a squash merge. These checks are evidence, not proof of a historical merge operation or preserved intent. Deleting such branches requires an extra acknowledgement. Old commit dates and missing upstream refs alone never establish integration.
+Equivalent patches can indicate a rebase or cherry-pick, and an unchanged merge result can indicate a squash merge. These checks cannot prove how the change landed or whether it preserved the original intent. Deleting such branches requires an extra acknowledgement. Old commit dates and missing upstream refs alone never establish integration.
 
-**Update remote branches** fetches heads and prunes local tracking refs that disappeared from the server. It preserves local tags and local branches. Remote deletion is a separate review step that identifies the shared server branches being deleted. If the comparison branch advances while you review, cleanup checks the selection again against its newer history. Rewritten comparison history or changed selected branches stop cleanup; **Rescan and review** refreshes the selection for another review. Each server deletion carries the exact reviewed revision as a lease.
+**Update remote branches** fetches heads and prunes local tracking refs that disappeared from the server. It preserves local tags and local branches. Remote deletion is a separate review step that identifies the shared server branches being deleted. If the comparison branch advances while you review, cleanup checks the selection again against its newer history. Rewritten comparison history or changed selected branches stop cleanup. **Rescan and review** refreshes the selection for another review. Each server deletion carries the exact reviewed revision as a lease.
 
 The comparison branch, main/master/trunk/develop/development/production/release branches, known remote default branches, and branches used by any worktree are protected. Set `branch.<name>.deleteMerged=false` in Git configuration to protect another branch. Remote cleanup requires a known default branch and one matching fetch/push destination.
 
-Stash age is measured from when it was created. Worktree age uses its last checkout or commit event, falling back to the checked-out commit date when no activity record is available. Main, current, open, locked, dirty, missing, and unverifiable worktrees, plus worktrees containing submodules, cannot be removed here. Removing a worktree keeps its branch and commits but deletes its directory, including ignored files such as dependencies or build output; those files are not backed up.
+Stash age is measured from when it was created. Worktree age uses its last checkout or commit event, falling back to the checked-out commit date when no activity record is available. Main, current, open, locked, dirty, missing, and unverifiable worktrees, plus worktrees containing submodules, cannot be removed here. Removing a worktree keeps its branch and commits.
 
-Cleanup results include a retained recovery ref and a **Copy restore command** action for each deletion. These refs keep reviewed commits and stash changes reachable in this repository. Local branch configuration is retained for recovery. Run copied restore commands from the same repository; remote restoration refuses to overwrite a recreated branch. Backups remain until explicitly removed. See the [research and alternatives](docs/repository-maintenance-research.md) for the tradeoffs and detection limits.
+Cleanup results include a retained recovery ref and a **Copy restore command** action for each deletion. Local branch configuration is retained for recovery. Run copied restore commands from the same repository. Remote restoration refuses to overwrite a recreated branch. Backups remain until explicitly removed. See the [research and alternatives](docs/repository-maintenance-research.md) for the tradeoffs and detection limits.
 
-## Requirements
+</details>
 
-- macOS for the fully supported application build, or Windows x64 for the experimental portable build
-- [Git](https://git-scm.com/) available on `PATH`
-- Node.js `^20.19.0` or `>=22.12.0`
-- pnpm `11.9.0` (Corepack recommended)
-- [GitHub CLI](https://cli.github.com/) with a connected account (optional, for pull requests and GitHub Actions dashboards)
-- [Codex](https://openai.com/codex/) desktop app (optional, for diff and pull-request review handoffs)
-- Pi CLI available on `PATH`, or configured through `PI_EXECUTABLE_PATH` (optional, for AI review walkthroughs and commit-message generation)
-- Portainer Business Edition API access (optional, for Swarm and Compose stack monitoring)
+## Optional AI tools
 
-## PR Bug finder
+Git Gud uses the locally installed Pi CLI for commit messages, review briefs, PR tours, and Bug finder. For PR tours, Git Gud can fall back to the Claude Code CLI if Pi is missing or signed out. You can use the graph, Context review, Blocks, and Code without either tool.
 
-Run Bug finder beside AI brief in the PR dashboard, inspect findings with their code, and post only selected comments. Copy a self-contained prompt to discuss findings with another agent; the bundled local CLI lets that agent update the records in Git Gud. See [Bug finder usage and CLI](docs/bug-finder.md) for setup, evidence limits, and revision checks.
+On macOS and Linux, Git Gud reads your login shell’s search path and `PI_CODING_AGENT_DIR` to find Pi and its OpenAI login. Set `PI_EXECUTABLE_PATH` to bypass shell discovery. If you also use a custom agent directory, set `PI_CODING_AGENT_DIR` in the same environment. Authentication errors show the executable and directory Git Gud used.
 
-AI brief and Bug finder use Pi's `openai` login. On macOS and Linux, Git Gud reads the login shell's Pi search path and `PI_CODING_AGENT_DIR` so desktop launches can find the same installation and login as the terminal. An explicit `PI_EXECUTABLE_PATH` in Git Gud's environment bypasses shell discovery; set `PI_CODING_AGENT_DIR` there too if that installation uses a custom agent directory. Authentication errors identify the executable and agent directory used. Compare these with your working terminal before signing in again; retrying an AI action rereads the shell configuration.
+### PR Bug finder
 
-## Codex Agent Notes
+Choose **Bug finder** in Overview to scan the PR. Inspect each finding with its code and evidence, then select which comments to review and post. You can also copy a prompt for another agent to investigate findings and update the local records through the bundled CLI. See [Bug finder usage and CLI](docs/bug-finder.md) for setup, evidence limits, and revision checks.
 
-Agent Notes let Codex attach short implementation context directly to changed lines in Git Gud. Most tasks should produce no notes. A note is useful only when the diff cannot explain a constraint, behavior contract, or concrete risk that matters during review.
+### Codex Agent Notes
 
-Open **Settings → Codex** and select **Install skill**. Git Gud installs the bundled `git-gud-agent-notes` skill in `~/.agents/skills`, where local Codex clients can discover it for repositories opened anywhere. This feature does not depend on starting a Codex task from Git Gud.
+Open **Settings → Codex → Install skill** to install `git-gud-agent-notes` in `~/.agents/skills`. Codex can then attach a short note to a changed line when the diff alone cannot explain a constraint or risk, even for tasks started outside Git Gud.
 
-After an implementation task, the skill asks Codex to inspect its finished diff and decide whether any note is warranted. When one is, the skill's bundled writer validates the changed line, captures a stable anchor, and stores the note in that worktree's Git metadata. Git Gud watches the repository and shows the note inline. Hiding a read note collapses it to a small marker that can be reopened later.
+Notes live in the worktree’s Git metadata. Installing the skill leaves your repository’s `AGENTS.md` and any unmanaged skill of the same name untouched. See [Agent Notes](docs/agent-notes.md) for authoring rules, storage, and limitations.
 
-The integration is local and optional. Git Gud never changes a repository's `AGENTS.md`, never adds note files to the working tree, and leaves an existing unmanaged skill with the same name untouched. See [docs/agent-notes.md](docs/agent-notes.md) for the exact authoring rules, command, storage behavior, and limitations.
+You can also open selected diff lines in the [Codex desktop app](https://openai.com/codex/) as a prefilled task. You decide when to submit it.
 
 ## Run from source
+
+Use Git, Node.js 22.12 or newer, and pnpm 11.9.0. The release workflow uses Node.js 22. If you manage pnpm through Corepack, run `corepack enable` first.
 
 ```bash
 git clone https://github.com/Kaldy14/git-gud.git
 cd git-gud
-corepack enable
 pnpm install --frozen-lockfile
 pnpm dev
 ```
-
-The app reads Git identity, authentication, and signing settings from the same places as the command line, including repository config, `~/.gitconfig`, SSH agent state, macOS Keychain helpers, and configured GitHub CLI profiles.
 
 ## Releases
 
@@ -154,7 +156,7 @@ Every pushed version tag matching `v*` runs the [release workflow](.github/workf
 - An unsigned, portable Windows (`x64`) executable
 - A SHA-256 checksum for each release artifact
 
-Intel macOS builds are disabled in GitHub Actions.
+Signed macOS releases download updates in the background and install them when you choose to restart. To update the portable Windows build, download the latest executable.
 
 The macOS release archive is signed with a Developer ID Application certificate, notarized by Apple, and stapled before it is published. This allows Gatekeeper to verify the application when users install it, including when they are offline.
 
@@ -199,7 +201,7 @@ Set `MACOS_SIGNING_KEYCHAIN` as well when the identity is stored in a non-defaul
 | --- | --- |
 | `pnpm dev` | Start Electron with live reload |
 | `pnpm typecheck` | Check main, preload, and renderer TypeScript |
-| `pnpm lint` | Run ESLint across the repository |
+| `pnpm lint` | Run ESLint and Stylelint |
 | `pnpm test` | Run the Vitest suite |
 | `pnpm benchmark:review` | Score review-chunk grouping against the benchmark datasets |
 | `pnpm test:maintenance` | Build and validate branch, stash, and worktree cleanup in the real Electron app using disposable repositories and agent-browser |
@@ -235,17 +237,13 @@ Electron main process
   ├─ GitHub CLI-backed pull requests and Actions monitoring
   ├─ Portainer API-backed Swarm and Compose monitoring
   ├─ managed pull-request worktrees and external application launch
-  ├─ Pi CLI-backed review guides and commit-message generation
+  ├─ optional AI tools for review, bug scans, and commit messages
   └─ system Git processes using the user's environment
 ```
 
 The renderer has no Node.js access and never executes Git directly. Shared TypeScript contracts define the IPC boundary, while validation and repository-scope checks run in the main process.
 
 See [docs/README.md](docs/README.md) for the renderer map and graph model, [docs/agent-notes.md](docs/agent-notes.md) for the Codex skill integration, [PRODUCT.md](PRODUCT.md) for product principles, and [PLAN.md](PLAN.md) for milestone history and deeper implementation notes.
-
-## Project scope
-
-Git Gud prioritizes local repository work, with focused GitHub pull-request and Actions support through an already-connected GitHub CLI profile and optional Portainer stack monitoring. It does not host repositories, manage issues or teams, patch cloud services, or publish automated review comments. AI actions are opt-in: Git Gud can install its local Codex Agent Notes skill, run the locally installed Pi CLI for review walkthroughs and commit messages, open selected code in a prefilled Codex task, or copy local pull-request drafts as a prompt. It does not auto-submit Codex tasks or copied review drafts. Windows remains experimental, and Linux needs platform integration, packaging, and CI coverage before it can be supported.
 
 ## Acknowledgements
 
