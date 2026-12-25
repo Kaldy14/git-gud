@@ -126,7 +126,7 @@ export function ReviewFilesView({
   searchEntry?: ReactNode;
   searchPanel?: ReactNode;
   isSearchSelected: boolean;
-  diffOptions: FileDiffOptions<ReviewDiffAnnotation>;
+  diffOptions: FileDiffOptions<ReviewDiffAnnotation, undefined>;
   lineCollaboration?: ReviewLineCollaboration;
   agentNotes: readonly GitAgentNote[];
   hiddenAgentNoteIds: ReadonlySet<string>;
@@ -622,7 +622,7 @@ function ReviewStackedFile({
   current: boolean;
   composerOpen: boolean;
   isMutating: boolean;
-  diffOptions: FileDiffOptions<ReviewDiffAnnotation>;
+  diffOptions: FileDiffOptions<ReviewDiffAnnotation, undefined>;
   lineCollaboration?: ReviewLineCollaboration;
   agentNotes: readonly GitAgentNote[];
   hiddenAgentNoteIds: ReadonlySet<string>;

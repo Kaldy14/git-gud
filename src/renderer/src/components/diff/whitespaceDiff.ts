@@ -26,7 +26,7 @@ export const WHITESPACE_ONLY_DIFF_CSS = `
 `;
 
 export function createWhitespaceOnlyDiffPostRender<LAnnotation>():
-NonNullable<FileDiffOptions<LAnnotation>['onPostRender']> {
+NonNullable<FileDiffOptions<LAnnotation, undefined>['onPostRender']> {
   return (node, _instance, phase) => {
     const root = node.shadowRoot;
 

@@ -139,7 +139,7 @@ You can also open selected diff lines in the [Codex desktop app](https://openai.
 
 ## Run from source
 
-Use Git, Node.js 22.12 or newer, and pnpm 11.9.0. The release workflow uses Node.js 22. If you manage pnpm through Corepack, run `corepack enable` first.
+Use Git, Node.js 22.22.2 or newer, and pnpm 12.30.1. The release workflow uses Node.js 22. If you manage pnpm through Corepack, run `corepack enable` first.
 
 ```bash
 git clone https://github.com/Kaldy14/git-gud.git

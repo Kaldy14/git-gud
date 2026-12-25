@@ -33,10 +33,10 @@ export const REVIEW_LINE_SELECTION_CSS = `
 `;
 
 export function createReviewLineSelectionOptions<TAnnotation>(
-  options: FileDiffOptions<TAnnotation>,
+  options: FileDiffOptions<TAnnotation, undefined>,
   onSelectLines: (range: SelectedLineRange | null) => void,
   hasOpenComposer = false
-): FileDiffOptions<TAnnotation> {
+): FileDiffOptions<TAnnotation, undefined> {
   return {
     ...options,
     unsafeCSS: `${options.unsafeCSS ?? ''}\n${REVIEW_LINE_SELECTION_CSS}\n${REVIEW_LINE_CURSOR_CSS}`,

@@ -14,9 +14,8 @@ function loadRenderer() {
       maxEdges: 500,
       theme: 'dark',
       fontFamily: 'system-ui, sans-serif',
-      htmlLabels: false,
       // Comments are untrusted. Diagram directives must not relax these settings.
-      secure: ['secure', 'securityLevel', 'startOnLoad', 'suppressErrorRendering', 'maxTextSize', 'maxEdges', 'htmlLabels']
+      secure: ['secure', 'securityLevel', 'startOnLoad', 'suppressErrorRendering', 'maxTextSize', 'maxEdges']
     });
     return mermaid;
   });

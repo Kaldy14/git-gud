@@ -103,6 +103,7 @@
 
 - Syntax themes are readable copies registered in `src/renderer/src/components/diff/diffTheme.ts` (`git-gud-dark-plus`, `git-gud-tokyo-night`). `READABLE_COLORS` lifts token colours to 4.5:1 on the `.gg-diff` canvas, added/removed lines and word emphasis; comments only need 4.5:1 on lines so they stay dimmer. Re-derive the map whenever the canvas, line tints or emphasis alphas in `main.css` change.
 - Pierre pairs the n-th removed and added lines of a block; `dissimilarLineDiff.ts` drops word emphasis when a pair shares under half its words, so unrelated lines are not painted with confetti.
+- Keep Git's line order in every diff: pass `PATCH_ORDER` (`components/diff/patchOrder.ts`) to Pierre's parse calls and use `components/diff/PatchDiff.tsx`, never Pierre's own `PatchDiff`. Pierre otherwise moves similar lines together, and a selected comment range can run backwards for GitHub.
 - The `codeFontFamily` setting (Settings › Diffs › Code font) overrides `--font-mono` on the document root; the name is sanitised in `normalizeCodeFontFamily`.
 
 ## Pull request review comments

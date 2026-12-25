@@ -88,11 +88,11 @@ const REVIEW_CONTEXT_SEPARATOR_CSS = `
 `;
 
 export function createReviewContextOptions<LAnnotation>(
-  options: FileDiffOptions<LAnnotation>,
+  options: FileDiffOptions<LAnnotation, undefined>,
   diff: ExpandableReviewDiff,
   filePath: string,
   hideLeadingSeparator = false
-): FileDiffOptions<LAnnotation> {
+): FileDiffOptions<LAnnotation, undefined> {
   const continuationCSS = hideLeadingSeparator
     ? '[data-separator="line-info"][data-separator-first] { display: none; }'
     : '';
@@ -129,7 +129,7 @@ export function shareReviewExpansionBoundary(
 function createReviewContextPostRender<LAnnotation>(
   diff: ExpandableReviewDiff,
   filePath: string
-): NonNullable<FileDiffOptions<LAnnotation>['onPostRender']> {
+): NonNullable<FileDiffOptions<LAnnotation, undefined>['onPostRender']> {
   return (node, instance, phase) => {
     const previousListener = reviewExpansionListeners.get(node);
 

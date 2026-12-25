@@ -209,6 +209,8 @@ try {
   await agent('snapshot', '-i');
   await agent('hover', 'button[title="selected.txt"]');
   await agent('find', 'role', 'button', 'click', '--name', 'Unstage File selected.txt', '--exact');
+  await waitFor(() => evaluate('!document.querySelector(\'[aria-label="Unstage File selected.txt"]\')'));
+  await revealFile('selected.txt');
   await waitFor(() => evaluate('Boolean(document.querySelector(\'[aria-label="Stage File selected.txt"]\'))'));
   assert.equal(git(repoPath, 'diff', '--cached', '--', 'selected.txt'), '');
   report.checks.push({ name: 'Stage and unstage from the UI preserve working contents', pass: true });

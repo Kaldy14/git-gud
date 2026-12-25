@@ -111,7 +111,7 @@ function tokenize(line: string): string[] {
 }
 
 export function createDissimilarLineDiffPostRender<LAnnotation>():
-NonNullable<FileDiffOptions<LAnnotation>['onPostRender']> {
+NonNullable<FileDiffOptions<LAnnotation, undefined>['onPostRender']> {
   return (node, _instance, phase) => {
     const root = node.shadowRoot;
 

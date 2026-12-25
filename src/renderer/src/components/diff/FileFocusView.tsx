@@ -1,7 +1,7 @@
 import type { ContextType, KeyboardEvent, MouseEvent, ReactElement } from 'react';
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { FileDiffOptions, VirtualFileMetrics } from '@pierre/diffs';
-import { PatchDiff, Virtualizer, WorkerPoolContext } from '@pierre/diffs/react';
+import { Virtualizer, WorkerPoolContext } from '@pierre/diffs/react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ContextMenu as ContextMenuPrimitive } from 'radix-ui';
 import {
@@ -58,6 +58,7 @@ import {
   parseStageablePatchHunks,
   type StageablePatchHunk
 } from '@renderer/components/diff/stageablePatch';
+import { PatchDiff } from '@renderer/components/diff/PatchDiff';
 import { patchRenderMode } from '@renderer/components/diff/patchRenderMode';
 import { useDiffSyntaxHighlighter } from '@renderer/components/diff/useDiffSyntaxHighlighter';
 
@@ -145,7 +146,7 @@ export function FileFocusView({
       void invalidateRepositoryQueries(queryClient, result.repoPath, result.invalidates ?? []);
     }
   });
-  const diffOptions = useMemo<FileDiffOptions<undefined>>(
+  const diffOptions = useMemo<FileDiffOptions<undefined, undefined>>(
     () => ({
       ...createDiffOptionsBase(diffSyntaxTheme),
       diffStyle,
@@ -355,7 +356,7 @@ type DiffContentInput = {
   selectedFile?: string;
   selectedFileDetail?: GitFileChangeDetail;
   diffStyle: DiffStyle;
-  diffOptions: FileDiffOptions<undefined>;
+  diffOptions: FileDiffOptions<undefined, undefined>;
   diffQuery: ReturnType<typeof useFileDiff>;
   isSyntaxHighlighterReady: boolean;
   workerPool: ContextType<typeof WorkerPoolContext>;
@@ -448,7 +449,7 @@ function renderDiffContent({
 function renderSelectionDiffSegments(
   segments: GitFileDiffSegment[],
   diffStyle: DiffStyle,
-  diffOptions: FileDiffOptions<undefined>
+  diffOptions: FileDiffOptions<undefined, undefined>
 ): ReactElement {
   if (segments.length === 0) {
     return <FileFocusMessage icon={<FilePen size={15} />} label="No textual diff for this selection." />;

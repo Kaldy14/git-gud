@@ -34,7 +34,7 @@ describe('createCachedStore', () => {
       cached.set('label', 'updated');
       expect(cached.get('count')).toBe(2);
       expect(cached.get('label')).toBe('updated');
-      expect(storeGetterSpy).toHaveBeenCalledTimes(3); // 1 initial read + 2 internal reads inside conf.set
+      expect(storeGetterSpy).toHaveBeenCalledTimes(1); // conf.set reads the file without the store getter
 
       // Subsequent reads still hit cache without touching raw.store
       const readsBefore = storeGetterSpy.mock.calls.length;

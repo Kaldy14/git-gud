@@ -9,7 +9,7 @@ import type {
   FileDiffOptions,
   SelectedLineRange
 } from '@pierre/diffs';
-import { FileDiff, PatchDiff, type DiffBasePropsReact } from '@pierre/diffs/react';
+import { FileDiff, type DiffBasePropsReact } from '@pierre/diffs/react';
 import { useMutation } from '@tanstack/react-query';
 import {
   ArrowUpRight,
@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 
 import { splitPath } from '@renderer/components/commit/fileDetailUtils';
+import { PatchDiff } from '@renderer/components/diff/PatchDiff';
 import { ReviewCommentBody } from '@renderer/components/review/ReviewCommentBody';
 import type {
   GitAgentNote,
@@ -215,7 +216,7 @@ export function ReviewFile({
 }: {
   file: VisibleReviewFile;
   preparedDiffs: ReadonlyMap<string, PreparedReviewDiff>;
-  diffOptions: FileDiffOptions<ReviewDiffAnnotation>;
+  diffOptions: FileDiffOptions<ReviewDiffAnnotation, undefined>;
   lineCollaboration?: ReviewLineCollaboration;
   agentNotes: readonly GitAgentNote[];
   guideNotes?: readonly ReviewInlineGuideNote[];
@@ -383,7 +384,7 @@ export function ReviewFileBody({
   isChunkMounted?: (chunk: GitReviewChunk) => boolean;
   renderChunkPlaceholder?: (chunk: GitReviewChunk) => ReactNode;
   preparedDiffs: ReadonlyMap<string, PreparedReviewDiff>;
-  diffOptions: FileDiffOptions<ReviewDiffAnnotation>;
+  diffOptions: FileDiffOptions<ReviewDiffAnnotation, undefined>;
   lineCollaboration?: ReviewLineCollaboration;
   agentNotes: readonly GitAgentNote[];
   guideNotes?: readonly ReviewInlineGuideNote[];
@@ -471,7 +472,7 @@ export const ReviewChunk = memo(function ReviewChunk({
 }: {
   chunk: GitReviewChunk;
   preparedDiff?: PreparedReviewDiff;
-  diffOptions: FileDiffOptions<ReviewDiffAnnotation>;
+  diffOptions: FileDiffOptions<ReviewDiffAnnotation, undefined>;
   lineCollaboration?: ReviewLineCollaboration;
   agentNotes: readonly GitAgentNote[];
   guideNotes?: readonly ReviewInlineGuideNote[];
@@ -490,7 +491,7 @@ export const ReviewChunk = memo(function ReviewChunk({
   }
 
   const expandableDiff = displayedDiff?.expandable;
-  const contextualDiffOptions = useMemo<FileDiffOptions<ReviewDiffAnnotation>>(
+  const contextualDiffOptions = useMemo<FileDiffOptions<ReviewDiffAnnotation, undefined>>(
     () => {
       const options = expandableDiff
         ? createReviewContextOptions(
@@ -601,7 +602,7 @@ export const ReviewChunk = memo(function ReviewChunk({
     [chunk.id, chunk.path, onSelectLines]
   );
   // Keep options referentially stable across unrelated renders so @pierre/diffs skips Shadow DOM rebuilds.
-  const interactiveDiffOptions = useMemo<FileDiffOptions<ReviewDiffAnnotation>>(
+  const interactiveDiffOptions = useMemo<FileDiffOptions<ReviewDiffAnnotation, undefined>>(
     () =>
       hasLineCollaboration
         ? createReviewLineSelectionOptions(
@@ -613,7 +614,7 @@ export const ReviewChunk = memo(function ReviewChunk({
     [contextualDiffOptions, handleSelectLines, hasLineCollaboration, hasOpenComposer]
   );
 
-  const renderCommentUtility = useMemo<DiffBasePropsReact<ReviewDiffAnnotation>['renderGutterUtility']>(
+  const renderCommentUtility = useMemo<DiffBasePropsReact<ReviewDiffAnnotation, undefined>['renderGutterUtility']>(
     () =>
       hasLineCollaboration && !hasOpenComposer && onSelectLines
         ? (getHoveredLine) => (

@@ -85,11 +85,11 @@ export const DIFF_OPTIONS_BASE = {
   overflow: 'wrap',
   stickyHeader: true,
   unsafeCSS: `${WHITESPACE_ONLY_DIFF_CSS}\n${DISSIMILAR_LINE_DIFF_CSS}\n${DIFF_SEPARATOR_CSS}\n${DIFF_SELECTION_CSS}`
-} satisfies FileDiffOptions<undefined>;
+} satisfies FileDiffOptions<undefined, undefined>;
 
 export function createDiffOptionsBase<LAnnotation = undefined>(
   theme: DiffSyntaxTheme
-): FileDiffOptions<LAnnotation> {
+): FileDiffOptions<LAnnotation, undefined> {
   return {
     ...DIFF_OPTIONS_BASE,
     theme: getDiffThemeName(theme),
@@ -101,8 +101,8 @@ export function createDiffOptionsBase<LAnnotation = undefined>(
 }
 
 function combinePostRenders<LAnnotation>(
-  ...handlers: NonNullable<FileDiffOptions<LAnnotation>['onPostRender']>[]
-): NonNullable<FileDiffOptions<LAnnotation>['onPostRender']> {
+  ...handlers: NonNullable<FileDiffOptions<LAnnotation, undefined>['onPostRender']>[]
+): NonNullable<FileDiffOptions<LAnnotation, undefined>['onPostRender']> {
   return (...args) => {
     for (const handler of handlers) handler(...args);
   };

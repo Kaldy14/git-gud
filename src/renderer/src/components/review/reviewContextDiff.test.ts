@@ -1,3 +1,4 @@
+import { preloadFileDiff } from '@pierre/diffs/ssr';
 import { describe, expect, it } from 'vitest';
 
 import type { GitReviewChunk, GitReviewFileContext } from '@shared/types';
@@ -47,6 +48,44 @@ describe('review context diffs', () => {
     ]);
     expect(result?.trailingContextLines).toEqual(['line 22\n', 'line 23\n', 'line 24\n']);
     expect(result?.fileDiff.additionLines.join('')).not.toContain('line five');
+  });
+
+  it('renders a later hunk with the context on both sides when earlier changes moved it', async () => {
+    const oldContents = numberedLines(60);
+    const newContents = oldContents
+      .replace('line 5\n', 'line five\nadded\nadded\n')
+      .replace('line 30\n', 'line thirty\n')
+      .replace('line 50\n', 'line fifty\n');
+    const chunk = reviewChunk(
+      '@@ -27,7 +29,7 @@\n line 27\n line 28\n line 29\n-line 30\n+line thirty\n line 31\n line 32\n line 33\n'
+    );
+    const context: GitReviewFileContext = {
+      id: 'context-moved',
+      path: chunk.path,
+      source: 'commit',
+      oldContents,
+      newContents
+    };
+
+    const result = createExpandableReviewDiff(chunk, context);
+    expect(result?.leadingContextLines).toHaveLength(18);
+    expect(result?.trailingContextLines).toHaveLength(13);
+
+    // Pierre works these counts out itself, so render instead of checking the metadata.
+    const collapsed = await preloadFileDiff({
+      fileDiff: result!.fileDiff,
+      options: { hunkSeparators: 'line-info' }
+    });
+    expect(new Set(collapsed.prerenderedHTML.match(/\d+ unmodified lines/g))).toEqual(
+      new Set(['18 unmodified lines', '13 unmodified lines'])
+    );
+
+    const expanded = await preloadFileDiff({ fileDiff: result!.fileDiff, options: { expandUnchanged: true } });
+    const shownLines = expanded.prerenderedHTML
+      .replaceAll('</div>', '\n')
+      .replace(/<[^>]+>/g, '')
+      .match(/line \d+/g);
+    expect(new Set(shownLines)).toEqual(new Set(Array.from({ length: 38 }, (_, index) => `line ${index + 9}`)));
   });
 
   it('falls back when the chunk cannot be matched to the supplied file versions', () => {

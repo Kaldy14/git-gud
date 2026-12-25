@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 
-import { Language, Parser, type Edit, type Tree } from 'web-tree-sitter';
+import { Edit, Language, Parser, type Tree } from 'web-tree-sitter';
 
 import type { ReviewSyntaxLanguage } from './reviewStructure';
 
@@ -23,7 +23,7 @@ type FileContext = {
 
 const require = createRequire(import.meta.url);
 const parserInitialization = Parser.init({
-  locateFile: () => require.resolve('web-tree-sitter/tree-sitter.wasm')
+  locateFile: () => require.resolve('web-tree-sitter/web-tree-sitter.wasm')
 });
 const parserPromises = new Map<ReviewSyntaxLanguage, Promise<Parser>>();
 const documentCache = new Map<string, ParsedReviewDocument>();
@@ -270,7 +270,7 @@ function createIncrementalEdit(oldContents: string, newContents: string): Edit {
   const oldEndIndex = startIndex + Buffer.byteLength(oldContents.slice(start, oldEnd));
   const newEndIndex = startIndex + Buffer.byteLength(newContents.slice(start, newEnd));
 
-  return {
+  return new Edit({
     startIndex,
     oldEndIndex,
     newEndIndex,
@@ -286,7 +286,7 @@ function createIncrementalEdit(oldContents: string, newContents: string): Edit {
       row: newEndInfo.row,
       column: Buffer.byteLength(newContents.slice(newEndInfo.lineStart, newEnd))
     }
-  };
+  });
 }
 
 function commonPrefixLength(left: string, right: string): number {

@@ -1,7 +1,8 @@
 import { EvidenceFileLink } from '../review/EvidenceFileLink';
 import { useMemo } from 'react';
-import { FileDiff, PatchDiff } from '@pierre/diffs/react';
+import { FileDiff } from '@pierre/diffs/react';
 import type { BugFindingContent } from '@shared/bugFinder';
+import { PatchDiff } from '@renderer/components/diff/PatchDiff';
 import type { DiffSyntaxTheme, GitHubPullRequestDetail } from '@shared/types';
 import { reviewGuidePatchContainsLine } from '@shared/reviewGuide';
 import { createDiffOptionsBase, type DiffStyle } from '../commit/fileDetailUtils';

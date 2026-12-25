@@ -22,7 +22,7 @@ import type {
   FileDiffOptions,
   SelectedLineRange
 } from '@pierre/diffs';
-import { PatchDiff, useWorkerPool } from '@pierre/diffs/react';
+import { useWorkerPool } from '@pierre/diffs/react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -62,6 +62,7 @@ import {
 import { ModalSurface } from '@renderer/components/accessibility/ModalSurface';
 import { useReviewContinuity, type ReviewContinuityIdentity } from './useReviewContinuity';
 import { createDiffOptionsBase, type DiffStyle } from '@renderer/components/commit/fileDetailUtils';
+import { PatchDiff } from '@renderer/components/diff/PatchDiff';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -588,7 +589,7 @@ export function ReviewView({
     () => createReviewCommentThreads(lineComments),
     [lineComments]
   );
-  const diffOptions = useMemo<FileDiffOptions<ReviewDiffAnnotation>>(
+  const diffOptions = useMemo<FileDiffOptions<ReviewDiffAnnotation, undefined>>(
     () => {
       const base = createDiffOptionsBase<ReviewDiffAnnotation>(diffSyntaxTheme);
       return {
@@ -2160,7 +2161,7 @@ function ReviewBody({
   units: VisibleReviewUnit[];
   selectedUnit?: VisibleReviewUnit;
   preparedDiffs: ReadonlyMap<string, PreparedReviewDiff>;
-  diffOptions: FileDiffOptions<ReviewDiffAnnotation>;
+  diffOptions: FileDiffOptions<ReviewDiffAnnotation, undefined>;
   isMutating: boolean;
   mutationError?: string;
   lineCollaboration?: ReviewLineCollaboration;
@@ -2610,7 +2611,7 @@ function ReviewSearchPanel({
   search: ReviewSearchViewState;
   // The pull-request layout has files, not blocks: no "temporary block", and results sit under their file.
   filesWording?: boolean;
-  diffOptions: FileDiffOptions<ReviewDiffAnnotation>;
+  diffOptions: FileDiffOptions<ReviewDiffAnnotation, undefined>;
   typeDefinitionPaths: ReadonlySet<string>;
   typeDefinitionInteraction: ReviewTypeDefinitionInteraction;
 }): ReactElement {

@@ -1,12 +1,13 @@
 import {
   registerCustomTheme,
   resolveTheme,
-  type DiffsThemeNames,
-  type ThemeRegistrationResolved
+  type DiffsTheme,
+  type DiffsThemeNames
 } from '@pierre/diffs';
 import type { DiffSyntaxTheme } from '@shared/types';
 
 type BaseTheme = 'dark-plus' | 'tokyo-night';
+type TextmateTheme = NonNullable<DiffsTheme['textmate']>;
 
 // Readable copies of the bundled Shiki themes. Each mapped colour is the original, lightened in
 // OKLab with its hue kept, until it reaches 4.5:1 on the `.gg-diff` canvas, on added and removed
@@ -67,10 +68,10 @@ function readableColor(color: string | undefined, colors: Record<string, string>
 }
 
 export function createReadableTheme(
-  theme: ThemeRegistrationResolved,
+  theme: TextmateTheme,
   name: string,
   colors: Record<string, string>
-): ThemeRegistrationResolved {
+): TextmateTheme {
   // Build new rule objects so the cached bundled theme stays untouched.
   const readableRules = <T extends { settings?: { foreground?: string } }>(rules: T[]): T[] =>
     rules.map((rule) =>
@@ -94,7 +95,11 @@ export function createReadableTheme(
 
 // Themes resolve on the main thread and are handed to the diff workers, so registering here is enough.
 for (const { name, base } of Object.values(DIFF_THEMES)) {
-  registerCustomTheme(name, async () => createReadableTheme(await resolveTheme(base), name, READABLE_COLORS[base]));
+  registerCustomTheme(name, async () => {
+    const { textmate } = await resolveTheme(base);
+    if (!textmate) throw new Error(`Diff theme "${base}" has no TextMate rules.`);
+    return createReadableTheme(textmate, name, READABLE_COLORS[base]);
+  });
 }
 
 type DiffThemeTarget = {

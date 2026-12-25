@@ -6,6 +6,7 @@ import type {
   GitReviewFileContext,
   GitReviewSyntaxNode
 } from '@shared/types';
+import { PATCH_ORDER } from '@renderer/components/diff/patchOrder';
 
 export type ExpandableReviewDiff = {
   fileDiff: FileDiffMetadata;
@@ -39,7 +40,7 @@ export function prepareReviewDiff(
   }
 
   try {
-    const fileDiff = processFile(chunk.patch, { cacheKey, throwOnError: true });
+    const fileDiff = processFile(chunk.patch, { ...PATCH_ORDER, cacheKey, throwOnError: true });
     return fileDiff ? { fileDiff } : undefined;
   } catch {
     return undefined;
@@ -77,7 +78,7 @@ function getCachedFullDiff(
     const fullDiff = parseDiffFromFile(
       { name: oldName, contents: context.oldContents },
       { name: newName, contents: context.newContents },
-      { context: 3 },
+      { ...PATCH_ORDER, context: 3 },
       true
     );
     const hunkIndexByCoords = new Map<string, number>();
@@ -128,7 +129,7 @@ export function createExpandableReviewDiff(
   context: GitReviewFileContext
 ): ExpandableReviewDiff | undefined {
   try {
-    const patchDiff = processFile(chunk.patch, { throwOnError: true });
+    const patchDiff = processFile(chunk.patch, { ...PATCH_ORDER, throwOnError: true });
     const expectedHunk = patchDiff?.hunks[0];
 
     if (!expectedHunk || patchDiff.hunks.length !== 1) {
@@ -181,8 +182,8 @@ export function createExpandableReviewDiff(
         ...fullDiff,
         cacheKey: `review:${context.id}:${chunk.id}`,
         hunks: [isolatedHunk],
-        deletionLines,
-        additionLines,
+        deletionLines: replaceCutLines(deletionLines, deletionSliceStart),
+        additionLines: replaceCutLines(additionLines, additionSliceStart),
         splitLineCount: leadingLineCount + isolatedHunk.splitLineCount + trailingLineCount,
         unifiedLineCount: leadingLineCount + isolatedHunk.unifiedLineCount + trailingLineCount
       },
@@ -197,6 +198,17 @@ export function createExpandableReviewDiff(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Pierre expects the lines of a whole file and works out the context after the last hunk from its line numbers.
+ * An isolated hunk keeps its real line numbers, so the lines cut off before it are made up for at the end.
+ * They come after the last line the hunk can show and never appear.
+ */
+function replaceCutLines(lines: string[], cutLineCount: number): string[] {
+  if (cutLineCount === 0) return lines;
+  // Ending on the real last line keeps whether the file ends with a newline.
+  return lines.concat(new Array<string>(cutLineCount - 1).fill('\n'), lines.at(-1) ?? '');
 }
 
 function hunksMatch(

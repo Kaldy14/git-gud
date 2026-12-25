@@ -4,7 +4,7 @@ import { resolveTheme } from '@pierre/diffs';
 import { applyDiffSyntaxTheme, getDiffThemeName } from './diffTheme';
 
 function commentColor(theme: Awaited<ReturnType<typeof resolveTheme>>): string | undefined {
-  return theme.settings.find((rule) => [rule.scope].flat().includes('comment') && rule.settings.foreground)?.settings.foreground;
+  return theme.textmate?.settings.find((rule) => [rule.scope].flat().includes('comment') && rule.settings.foreground)?.settings.foreground;
 }
 
 describe('diff theme', () => {
