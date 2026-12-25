@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- The commit graph shows open pull requests as labels beside their branch, whoever wrote them. Hover a label for the title, author and base branch; double-click it to open the pull request.
+
 ## [2026.12.2] - 2026-12-11
 
 ### Added

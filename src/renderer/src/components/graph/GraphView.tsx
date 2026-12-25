@@ -18,6 +18,8 @@ import {
   GitBranchPlus,
   GitCommit,
   GitMerge,
+  GitPullRequest,
+  GitPullRequestDraft,
   LaptopMinimal,
   Loader2,
   Monitor,
@@ -63,6 +65,7 @@ import {
   graphBranchCheckoutLocation,
   graphOverrideColor,
   graphRowAriaLabel,
+  pullRequestLabel,
   readableTextOn,
   type GraphBranchCheckoutLocation
 } from '@renderer/components/graph/graphRowPresentation';
@@ -132,6 +135,8 @@ type GraphViewProps = {
   remoteBranches?: readonly GitRemoteBranchRef[];
   canSetBranchUpstream?: boolean;
   pullRequestsByBranch?: ReadonlyMap<string, GitHubPullRequestSummary>;
+  /** Open pull requests by the commit their label sits on. */
+  pullRequestsBySha?: ReadonlyMap<string, readonly GitHubPullRequestSummary[]>;
   selectedSha?: string;
   bulkSelectedShas: string[];
   isLoading: boolean;
@@ -240,6 +245,7 @@ export function GraphView({
   remoteBranches,
   canSetBranchUpstream = false,
   pullRequestsByBranch,
+  pullRequestsBySha,
   selectedSha,
   bulkSelectedShas,
   isLoading,
@@ -682,13 +688,18 @@ export function GraphView({
     }
   }
 
-  function handleRefClick(row: CommitGraphRow, ref: GraphRefChip): void {
+  function handleRefClick(row: CommitGraphRow, ref: RefChipDisplay): void {
     selectionAnchorShaRef.current = row.sha;
     onBulkSelectionChange([]);
     onSelectRow(row.sha);
 
     const result = registerRefClick(lastRefClickRef.current, ref, Date.now());
     lastRefClickRef.current = result.nextState;
+
+    if (result.activate && ref.pullRequest) {
+      void onViewPullRequest?.(ref.pullRequest);
+      return;
+    }
 
     if (!result.activate || isOperationBusy) {
       return;
@@ -955,10 +966,12 @@ export function GraphView({
                 }
 
                 const nextRow = rows[virtualRow.index + 1];
-                const visibleRefs = row.node.kind === 'wip' || !row.refs?.length ? [] : coalesceRemotePeers(row.refs, tagRuns);
+                const gitRefs = row.node.kind === 'wip' || !row.refs?.length ? [] : coalesceRemotePeers(row.refs, tagRuns);
+                const visibleRefs = [...gitRefs, ...(pullRequestsBySha?.get(row.sha) ?? []).map(pullRequestChip)];
                 // Overscan keeps offscreen rows mounted. Never leave a tag visible without its commit.
                 const showTagBelow =
-                  canExpandGraphTag(visibleRefs, nextRow) &&
+                  canExpandGraphTag(gitRefs, nextRow) &&
+                  !(nextRow && pullRequestsBySha?.has(nextRow.sha)) &&
                   virtualRow.start >= viewportTop && virtualRow.end + TAG_OFFSET <= viewportBottom &&
                   row.sha !== tagCreation?.targetSha && nextRow?.sha !== tagCreation?.targetSha;
 
@@ -1156,7 +1169,7 @@ type GraphRowViewProps = {
   isCreatingTag: boolean;
   onSelect: (event: MouseEvent<HTMLDivElement>) => void;
   onContextMenu: (event: MouseEvent<HTMLDivElement>) => void;
-  onRefClick: (ref: GraphRefChip) => void;
+  onRefClick: (ref: RefChipDisplay) => void;
   onBranchContextMenu: (event: MouseEvent<HTMLElement>, ref: GraphRefChip) => void;
   onTagContextMenu: (event: MouseEvent<HTMLElement>, tagName: string) => void;
   onCreateTag?: (name: string) => Promise<boolean>;
@@ -1276,7 +1289,7 @@ function GraphRowView({
   const tagRise = TAG_OFFSET - (row.node.kind === 'merge' ? 4 : 6);
   const refColor = overrideColor ? hexToRgba(nodeColor, 0.3) : laneRefColor(row.node.lane);
   const currentRefColor = overrideColor ?? laneRefColor(row.node.lane, true);
-  const hasRefConnector = visibleRefs.some((ref) => ref.kind === 'branch' || ref.kind === 'remote' || ref.kind === 'tag' || ref.kind === 'machine');
+  const hasRefConnector = visibleRefs.some((ref) => ref.kind === 'branch' || ref.kind === 'remote' || ref.kind === 'tag' || ref.kind === 'machine' || ref.kind === 'pull-request');
   const hasCurrentBranch = visibleRefs.some(
     (ref) => graphBranchCheckoutLocation(ref, linkedWorktreeBranches) === 'current'
   );
@@ -1286,7 +1299,7 @@ function GraphRowView({
       className="graph-row group relative grid cursor-pointer items-center"
       role="option"
       aria-selected={isSelected || isBulkSelected}
-      aria-label={graphRowAriaLabel(row)}
+      aria-label={graphRowAriaLabel(row, visibleRefs.flatMap((ref) => ref.pullRequest ?? []))}
       data-primary-selected={isSelected ? 'true' : undefined}
       data-bulk-selected={isBulkSelected ? 'true' : undefined}
       data-search-match={isSearchFiltering && isSearchMatch ? 'true' : undefined}
@@ -1677,6 +1690,8 @@ function hexToRgba(hex: string, alpha: number): string {
 }
 
 type RefChipDisplay = GraphRefChip & {
+  /** Set for `pull-request` chips. */
+  pullRequest?: GitHubPullRequestSummary;
   tagRuns?: GitHubTagRun[];
   remotePeerLabels?: string[];
   /** Machines whose same-named local branch points at this commit. */
@@ -1700,13 +1715,16 @@ function RefChipStack({
   color: string;
   currentColor: string;
   pendingRef?: CheckoutTransition['targetRef'];
-  onRefClick: (ref: GraphRefChip) => void;
+  onRefClick: (ref: RefChipDisplay) => void;
   onBranchContextMenu: (event: MouseEvent<HTMLElement>, ref: GraphRefChip) => void;
   onTagContextMenu: (event: MouseEvent<HTMLElement>, tagName: string) => void;
 }): ReactElement | null {
-  const [primaryRef, ...overflowRefs] = displayRefs;
+  // The pull request leads at its full width and shares the line with the branch. Opening the stack then
+  // moves neither label, so a double-click meant for one never lands on the other.
+  const pullRequestRef = displayRefs.find((ref) => ref.kind === 'pull-request');
+  const [primaryRef, ...overflowRefs] = displayRefs.filter((ref) => ref !== pullRequestRef);
 
-  if (!primaryRef) {
+  if (!primaryRef && !pullRequestRef) {
     return null;
   }
 
@@ -1726,10 +1744,17 @@ function RefChipStack({
     );
   }
 
+  const firstLine = (
+    <>
+      {pullRequestRef ? renderChip(pullRequestRef) : null}
+      {primaryRef ? renderChip(primaryRef) : null}
+    </>
+  );
+
   if (showTagBelow && overflowRefs[0]) {
     return (
       <div className="ref-branch-tag">
-        {renderChip(primaryRef)}
+        {firstLine}
         <div className="ref-attached-tag" style={{ top: TAG_OFFSET }}>
           {renderChip(overflowRefs[0])}
         </div>
@@ -1743,7 +1768,7 @@ function RefChipStack({
   return (
     <div className="ref-stack" data-has-overflow={hasOverflowRefs}>
       <div className="ref-stack-summary">
-        {renderChip(primaryRef)}
+        {firstLine}
         {hasOverflowRefs ? (
           <span
             className="ref-overflow"
@@ -1754,9 +1779,10 @@ function RefChipStack({
           </span>
         ) : null}
       </div>
-      {hasOverflowRefs ? (
+      {hasOverflowRefs || (pullRequestRef && primaryRef) ? (
         <div className="ref-stack-expanded">
-          {displayRefs.map(renderChip)}
+          <div className="ref-stack-line">{firstLine}</div>
+          {overflowRefs.map(renderChip)}
         </div>
       ) : null}
     </div>
@@ -1778,11 +1804,11 @@ function RefChipView({
   color: string;
   currentColor: string;
   pendingRef?: CheckoutTransition['targetRef'];
-  onRefClick: (ref: GraphRefChip) => void;
+  onRefClick: (ref: RefChipDisplay) => void;
   onBranchContextMenu: (event: MouseEvent<HTMLElement>, ref: GraphRefChip) => void;
   onTagContextMenu: (event: MouseEvent<HTMLElement>, tagName: string) => void;
 }): ReactElement {
-  const { kind, label, remotePeerLabels, machinePeers, tagRuns } = chip;
+  const { kind, label, remotePeerLabels, machinePeers, tagRuns, pullRequest } = chip;
   const hasRemotePeer = (remotePeerLabels?.length ?? 0) > 0;
   const checkoutLocation = graphBranchCheckoutLocation(chip, linkedWorktreeBranches);
   const isCurrentBranch = checkoutLocation === 'current';
@@ -1830,6 +1856,26 @@ function RefChipView({
     </>
   );
 
+  if (pullRequest) {
+    const PullRequestIcon = pullRequest.isDraft ? GitPullRequestDraft : GitPullRequest;
+    return (
+      <button
+        type="button"
+        className="ref-chip ref-chip-pull-request"
+        style={style}
+        title={`${title}\nDouble-click to open the pull request.`}
+        aria-label={pullRequestLabel(pullRequest)}
+        onClick={(event) => {
+          event.stopPropagation();
+          onRefClick(chip);
+        }}
+      >
+        <PullRequestIcon size={12} aria-hidden="true" />
+        <span className="ref-chip-label">{label}</span>
+      </button>
+    );
+  }
+
   if (kind === 'stash' || kind === 'machine') {
     return (
       <span className="ref-chip" style={style} title={title} aria-label={ariaLabel}>
@@ -1876,6 +1922,10 @@ function RefChipView({
     </button>
   );
   return tagRuns ? <TagRunTooltip tag={label} runs={tagRuns}>{button}</TagRunTooltip> : button;
+}
+
+function pullRequestChip(pullRequest: GitHubPullRequestSummary): RefChipDisplay {
+  return { kind: 'pull-request', label: `#${pullRequest.number}`, pullRequest };
 }
 
 function coalesceRemotePeers(refs: GraphRefChip[], tagRuns: ReadonlyMap<string, GitHubTagRun[]>): RefChipDisplay[] {
@@ -1938,6 +1988,10 @@ function refChipTitle(
   chip: RefChipDisplay,
   checkoutLocation: GraphBranchCheckoutLocation | undefined = chip.current ? 'current' : undefined
 ): string {
+  if (chip.pullRequest) {
+    const { author, baseRefName, isDraft, title } = chip.pullRequest;
+    return `${chip.label} ${title}\n${isDraft ? 'Draft' : 'Open'} pull request by ${author} into ${baseRefName}`;
+  }
   if (chip.kind === 'machine') return `${chip.label} (local branch on ${chip.machine?.name ?? 'another machine'}, view-only)`;
   const base = localRefChipTitle(chip, checkoutLocation);
   return chip.machinePeers?.length ? `${base}\nAlso at this commit on ${chip.machinePeers.map((machine) => machine.name).join(', ')}` : base;
@@ -1970,6 +2024,7 @@ function localRefChipTitle(chip: RefChipDisplay, checkoutLocation: GraphBranchCh
 }
 
 function refChipTitleLines(chip: RefChipDisplay): string[] {
+  if (chip.pullRequest) return [`${chip.label} ${chip.pullRequest.title}`];
   const label = chip.kind === 'machine' ? `${chip.label} (${chip.machine?.name ?? 'machine'})` : chip.label;
   return [
     label,

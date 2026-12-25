@@ -30,6 +30,7 @@ import type {
   GitHubPullRequestConflictInput,
   GitHubActionsRunsInput,
   GitHubTagRunsInput,
+  GitHubOpenPullRequestsInput,
   GitHubActionsRunFilters,
   GitHubActionsTileView,
   GitHubWorkflowRunFailureInput,
@@ -306,6 +307,8 @@ const validators = {
     ),
   'github:pull-request-inbox': (args) =>
     readOnlyArg(args, 'github:pull-request-inbox', 'profileId', readNonEmptyString),
+  'github:open-pull-requests': (args) =>
+    readOnlyArg(args, 'github:open-pull-requests', 'input', readGitHubOpenPullRequestsInput),
   'github:retry-pull-request-suggestions': (args) =>
     readOnlyArg(args, 'github:retry-pull-request-suggestions', 'profileId', readNonEmptyString),
   'github:pull-request-detail': (args) =>
@@ -703,6 +706,15 @@ function readGitHubPullRequestLocator(value: unknown): GitHubPullRequestLocator 
     owner: readGitHubName(record.owner, 'owner'),
     repository: readGitHubName(record.repository, 'repository'),
     number: readPositiveInteger(record.number, 'number')
+  };
+}
+
+function readGitHubOpenPullRequestsInput(value: unknown): GitHubOpenPullRequestsInput {
+  const record = readRecord(value, 'open pull requests input');
+  return {
+    profileId: readNonEmptyString(record.profileId, 'profileId'),
+    owner: readGitHubName(record.owner, 'owner'),
+    repository: readGitHubName(record.repository, 'repository')
   };
 }
 

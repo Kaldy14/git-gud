@@ -2468,6 +2468,7 @@ code,
   display: flex;
   width: 100%;
   min-width: 0;
+  gap: 5px;
 }
 
 .ref-attached-tag {
@@ -2550,7 +2551,12 @@ code,
   top: 1px;
 }
 
-.ref-stack[data-has-overflow='true']:is(:hover, :has(.ref-chip:focus-visible)) .ref-stack-summary {
+.ref-stack-line {
+  display: flex;
+  gap: 5px;
+}
+
+.ref-stack:has(.ref-stack-expanded):is(:hover, :has(.ref-chip:focus-visible)) .ref-stack-summary {
   visibility: hidden;
 }
 
@@ -2581,6 +2587,11 @@ code,
 button.ref-chip {
   cursor: pointer;
   text-align: left;
+}
+
+/* The number is always whole; the branch beside it gives way. */
+.ref-chip-pull-request {
+  flex-shrink: 0;
 }
 
 .ref-chip[data-pending='true'] .ref-chip-extra-icon {

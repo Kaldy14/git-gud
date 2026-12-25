@@ -94,6 +94,7 @@ import {
   loadGitHubWorkflowRunFailedLog,
   loadGitHubPullRequestDetail,
   loadGitHubPullRequestInbox,
+  loadGitHubOpenPullRequests,
   clearGitHubPullRequestSuggestionCache,
   loadGitHubPullRequestReviewerCandidates,
   loadGitHubPullRequestReviewPlan,
@@ -875,6 +876,7 @@ export function registerIpcHandlers(
     loadGitHubWorkflowRunFailedLog(input)
   );
   handle('github:pull-request-inbox', (_event, profileId) => loadGitHubPullRequestInbox(profileId));
+  handle('github:open-pull-requests', (_event, input) => loadGitHubOpenPullRequests(input));
   handle('github:retry-pull-request-suggestions', (_event, profileId) => clearGitHubPullRequestSuggestionCache(profileId));
   handle('github:pull-request-detail', (_event, locator) => loadGitHubPullRequestDetail(locator));
   handle('github:pull-request-reviewer-candidates', (_event, locator) =>

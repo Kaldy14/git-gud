@@ -21,14 +21,7 @@ export function indexPullRequestsByBranch(
   pullRequests: readonly GitHubPullRequestSummary[],
   sources: PullRequestBranchSources
 ): PullRequestsByBranch {
-  const remoteRepositoryKeys = new Map(
-    sources.remotes.flatMap((remote) => {
-      const repositoryKey = [remote.fetchUrl, remote.pushUrl]
-        .map(parseRepositoryKey)
-        .find((value): value is string => Boolean(value));
-      return repositoryKey ? [[remote.name, repositoryKey] as const] : [];
-    })
-  );
+  const remoteRepositoryKeys = indexRemoteRepositoryKeys(sources.remotes);
   const repositoryKeys = new Set(remoteRepositoryKeys.values());
   const local = new Map<string, GitHubPullRequestSummary>();
   const remote = new Map<string, GitHubPullRequestSummary>();
@@ -88,6 +81,71 @@ export function indexPullRequestsByBranch(
   return { local, remote };
 }
 
+/**
+ * The repository's own list is complete and fresh, so it decides what is open there. The inbox covers the
+ * time before that list loads and the checkout's other remotes, such as the upstream of a fork.
+ */
+export function combineOpenPullRequests(
+  repository: { owner: string; repository: string } | undefined,
+  open: readonly GitHubPullRequestSummary[] | undefined,
+  inbox: readonly GitHubPullRequestSummary[]
+): readonly GitHubPullRequestSummary[] {
+  if (!repository || !open) {
+    return inbox;
+  }
+
+  const inboxById = new Map(inbox.map((pullRequest) => [pullRequest.id, pullRequest]));
+  return [
+    ...open.map((pullRequest) => {
+      // For the same commit the inbox row also knows the checks and the merge state.
+      const row = inboxById.get(pullRequest.id);
+      return row && row.headSha === pullRequest.headSha ? row : pullRequest;
+    }),
+    ...inbox.filter(
+      (pullRequest) =>
+        pullRequest.owner.toLowerCase() !== repository.owner.toLowerCase() ||
+        pullRequest.repository.toLowerCase() !== repository.repository.toLowerCase()
+    )
+  ];
+}
+
+/**
+ * Places each pull request on a commit of this checkout. It sits with its remote branch, so the two labels
+ * stay together until the next fetch moves the branch. Without that branch the head commit itself is used.
+ */
+export function indexPullRequestsBySha(
+  pullRequests: readonly GitHubPullRequestSummary[],
+  sources: Pick<PullRequestBranchSources, 'remoteBranches' | 'remotes'>
+): ReadonlyMap<string, readonly GitHubPullRequestSummary[]> {
+  const remoteRepositoryKeys = indexRemoteRepositoryKeys(sources.remotes);
+  const repositoryKeys = new Set(remoteRepositoryKeys.values());
+  const branchShas = new Map(
+    sources.remoteBranches.map((branch) => [
+      `${remoteRepositoryKeys.get(branch.remote)}:${branchNameFromRemoteRef(branch.name)}`,
+      branch.sha
+    ])
+  );
+  const bySha = new Map<string, GitHubPullRequestSummary[]>();
+
+  for (const pullRequest of pullRequests) {
+    const baseKey = pullRequestRepositoryKey(pullRequest, pullRequest.owner, pullRequest.repository);
+    if (!baseKey || !repositoryKeys.has(baseKey)) {
+      continue;
+    }
+
+    const headKey =
+      pullRequest.headRepositoryOwner && pullRequest.headRepository
+        ? pullRequestRepositoryKey(pullRequest, pullRequest.headRepositoryOwner, pullRequest.headRepository)
+        : undefined;
+    const sha = (headKey && branchShas.get(`${headKey}:${pullRequest.headRefName}`)) ?? pullRequest.headSha;
+    if (sha) {
+      bySha.set(sha, [...(bySha.get(sha) ?? []), pullRequest]);
+    }
+  }
+
+  return bySha;
+}
+
 export function repositoryMatchesPullRequest(
   pullRequest: GitHubPullRequestSummary,
   remotes: readonly GitRemote[]
@@ -116,6 +174,17 @@ export function repositoryMatchesGitHubRepository(
   return remotesContainRepositoryKey(
     repositoryKey(repository.host, repository.owner, repository.name),
     remotes
+  );
+}
+
+function indexRemoteRepositoryKeys(remotes: readonly GitRemote[]): ReadonlyMap<string, string> {
+  return new Map(
+    remotes.flatMap((remote) => {
+      const repositoryKey = [remote.fetchUrl, remote.pushUrl]
+        .map(parseRepositoryKey)
+        .find((value): value is string => Boolean(value));
+      return repositoryKey ? [[remote.name, repositoryKey] as const] : [];
+    })
   );
 }
 

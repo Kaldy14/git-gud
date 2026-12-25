@@ -25,6 +25,7 @@ import {
   parseGitHubWorkflowJobGraph,
   parseGitHubWorkflowRunJobsResponse,
   parseGitHubInboxResponse,
+  parseGitHubOpenPullRequests,
   parseGitHubRecentPushEvents,
   parseGitHubBodyImageUrls,
   parseGitHubPullRequestResponse,
@@ -797,6 +798,35 @@ describe('GitHub pull request inbox', () => {
         locator
       )
     ).toBe(false);
+  });
+
+  it('lists the open pull requests of a repository without claiming what the query leaves out', () => {
+    const light = {
+      mergeStateStatus: undefined, mergeable: undefined, latestReviews: undefined, reviewRequests: undefined, statusCheckRollup: undefined
+    };
+    const pullRequests = parseGitHubOpenPullRequests({
+      data: {
+        viewer: { login: 'octocat' },
+        repository: {
+          pullRequests: {
+            nodes: [
+              pullRequestNode({ ...light, id: 'theirs', number: 1 }),
+              pullRequestNode({ ...light, id: 'mine', number: 2, isDraft: true, author: { login: 'Octocat' } }),
+              pullRequestNode({ ...light, id: 'deleted', number: 3, author: null, headRepository: null })
+            ]
+          }
+        }
+      }
+    }, 'profile-1');
+
+    expect(pullRequests.map(({ number, author, isDraft }) => ({ number, author, isDraft }))).toEqual([
+      { number: 1, author: 'developer', isDraft: false },
+      { number: 2, author: 'Octocat', isDraft: true },
+      { number: 3, author: 'ghost', isDraft: false }
+    ]);
+    expect(pullRequests[0]).toMatchObject({
+      profileId: 'profile-1', state: 'open', headSha: 'head-sha', mergeable: 'unknown', mergeState: 'unknown', checks: { state: 'unknown', total: 0 }
+    });
   });
 
   it('groups direct review requests, team requests, and authored work by next action', () => {

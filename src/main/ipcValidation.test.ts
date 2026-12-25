@@ -12,6 +12,14 @@ describe('IPC argument validation', () => {
     }
   });
 
+  it('names one repository when listing open pull requests', () => {
+    const input = { profileId: 'p', owner: 'acme', repository: 'widgets' };
+    expect(validateIpcArgs('github:open-pull-requests', [{ ...input, extra: true }])).toEqual([input]);
+    for (const invalid of [{ owner: 'acme/widgets' }, { repository: '' }, { profileId: undefined }]) {
+      expect(() => validateIpcArgs('github:open-pull-requests', [{ ...input, ...invalid }])).toThrow();
+    }
+  });
+
   it('accepts a release tag name without allowing the caller to choose the target or remote', () => {
     expect(validateIpcArgs('repo:create-release', ['/repo', {
       name: 'v1.0.1', targetSha: 'HEAD', pushRemote: 'elsewhere'

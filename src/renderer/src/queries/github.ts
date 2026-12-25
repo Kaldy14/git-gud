@@ -5,12 +5,14 @@ import type {
   GitHubActionsRunFilters,
   GitHubActionsRuns,
   GitHubActionsRunsInput,
+  GitHubOpenPullRequestsInput,
   GitHubWorkflowRunDetail,
   GitHubWorkflowRunFailureInput,
   GitHubPullRequestDetail,
   GitHubPullRequestInbox,
   GitHubPullRequestLocator,
   GitHubPullRequestReviewerCandidate,
+  GitHubPullRequestSummary,
   GitHubRepositorySummary,
   GitReviewPlan
 } from '@shared/types';
@@ -19,6 +21,7 @@ const GITHUB_ACTIONS_REFETCH_INTERVAL_MS = 15_000;
 const GITHUB_ACTIONS_FILTERED_REFETCH_INTERVAL_MS = 60_000;
 const GITHUB_ACTIONS_BACKGROUND_MONITOR_INTERVAL_MS = 5 * 60_000;
 const GITHUB_PULL_REQUEST_INTERACTIVE_REFETCH_INTERVAL_MS = 15_000;
+const GITHUB_OPEN_PULL_REQUESTS_REFETCH_INTERVAL_MS = 60_000;
 const GITHUB_WORKFLOW_RUN_FAILED_LOG_GC_TIME_MS = 30 * 60_000;
 
 export type GitHubPollingMode = 'interactive' | 'background-monitor';
@@ -96,6 +99,12 @@ export const gitHubPullRequestInboxQueryKey = (
   profileId: string
 ): readonly ['github-pull-request-inbox', string] => ['github-pull-request-inbox', profileId];
 
+/** Without a repository, the prefix of every open pull request list of the profile. */
+export const gitHubOpenPullRequestsQueryKey = (
+  profileId: string,
+  ...repository: [owner: string, repository: string] | []
+): readonly string[] => ['github-open-pull-requests', profileId, ...repository];
+
 export const gitHubPullRequestDetailQueryKey = (
   locator: GitHubPullRequestLocator
 ): readonly ['github-pull-request-detail', string, string, string, number] => [
@@ -146,20 +155,19 @@ export async function refreshGitHubPullRequestInboxAfterMerge(
   locator: GitHubPullRequestLocator
 ): Promise<void> {
   const queryKey = gitHubPullRequestInboxQueryKey(locator.profileId);
+  const openQueryKey = gitHubOpenPullRequestsQueryKey(locator.profileId);
+  const isNotMerged = (pullRequest: GitHubPullRequestSummary): boolean =>
+    pullRequest.owner !== locator.owner ||
+    pullRequest.repository !== locator.repository ||
+    pullRequest.number !== locator.number;
+
+  // The graph is off screen here: drop its label now, and reload the list when the graph comes back.
+  queryClient.setQueriesData<GitHubPullRequestSummary[]>({ queryKey: openQueryKey }, (current) => current?.filter(isNotMerged));
+  void queryClient.invalidateQueries({ queryKey: openQueryKey });
 
   await queryClient.refetchQueries({ queryKey, type: 'all' });
   queryClient.setQueryData<GitHubPullRequestInbox>(queryKey, (current) =>
-    current
-      ? {
-          ...current,
-          pullRequests: current.pullRequests.filter(
-            (pullRequest) =>
-              pullRequest.owner !== locator.owner ||
-              pullRequest.repository !== locator.repository ||
-              pullRequest.number !== locator.number
-          )
-        }
-      : current
+    current ? { ...current, pullRequests: current.pullRequests.filter(isNotMerged) } : current
   );
 }
 
@@ -250,6 +258,27 @@ export function useGitHubPullRequestInbox(
   pollingMode: GitHubPollingMode = 'interactive'
 ) {
   return useQuery(gitHubPullRequestInboxQueryOptions(profileId, pollingMode));
+}
+
+/** Every open pull request of a repository, also the ones the inbox leaves out because they are not yours to act on. */
+export function useGitHubOpenPullRequests(input: GitHubOpenPullRequestsInput | undefined) {
+  return useQuery({
+    queryKey: input
+      ? gitHubOpenPullRequestsQueryKey(input.profileId, input.owner, input.repository)
+      : gitHubOpenPullRequestsQueryKey('none'),
+    queryFn: async (): Promise<GitHubPullRequestSummary[]> => {
+      if (!input) {
+        throw new Error('A GitHub repository is required.');
+      }
+      return window.api.getGitHubOpenPullRequests(input);
+    },
+    enabled: Boolean(input),
+    retry: false,
+    staleTime: 15_000,
+    refetchOnWindowFocus: true,
+    refetchIntervalInBackground: false,
+    refetchInterval: GITHUB_OPEN_PULL_REQUESTS_REFETCH_INTERVAL_MS
+  });
 }
 
 export function gitHubPullRequestInboxQueryOptions(

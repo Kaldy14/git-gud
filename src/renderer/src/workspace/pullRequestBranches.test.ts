@@ -8,8 +8,10 @@ import type {
 } from '@shared/types';
 
 import {
+  combineOpenPullRequests,
   gitHubTagRepository,
   indexPullRequestsByBranch,
+  indexPullRequestsBySha,
   repositoryMatchesGitHubRepository,
   repositoryMatchesPullRequest
 } from './pullRequestBranches';
@@ -193,6 +195,57 @@ describe('pull request branch matching', () => {
         remotes
       )
     ).toBe(false);
+  });
+});
+
+describe('open pull requests of a checkout', () => {
+  const origin: GitRemote = { name: 'origin', fetchUrl: 'git@github.com:Acme/Widgets.git' };
+  const repository = { owner: 'acme', repository: 'widgets' };
+
+  it('takes the repository list over the inbox, which may still hold a merged pull request', () => {
+    const open = pullRequest('Acme', 'Widgets', 'feature/open', 1);
+    const merged = pullRequest('Acme', 'Widgets', 'feature/merged', 2);
+    const upstream = pullRequest('upstream', 'widgets', 'feature/upstream', 3);
+
+    expect(combineOpenPullRequests(repository, [open], [merged, upstream])).toEqual([open, upstream]);
+    expect(combineOpenPullRequests(repository, undefined, [merged])).toEqual([merged]);
+    expect(combineOpenPullRequests(undefined, undefined, [merged])).toEqual([merged]);
+  });
+
+  it('keeps the fuller inbox row only while it describes the same commit', () => {
+    const listed = { ...pullRequest('acme', 'widgets', 'feature/a', 1), mergeable: 'unknown' as const };
+    const row = pullRequest('acme', 'widgets', 'feature/a', 1);
+    const staleRow = { ...row, headSha: 'older' };
+
+    expect(combineOpenPullRequests(repository, [listed], [row])).toEqual([row]);
+    expect(combineOpenPullRequests(repository, [listed], [staleRow])).toEqual([listed]);
+  });
+
+  it('places a pull request with its remote branch, also when the branch is behind GitHub', () => {
+    const bySha = indexPullRequestsBySha(
+      [pullRequest('acme', 'widgets', 'feature/menu', 42, 'not-fetched-yet')],
+      sources({ remoteBranches: [remoteBranch('origin/feature/menu', 'origin', 'tracked')], remotes: [origin] })
+    );
+
+    expect([...bySha].map(([sha, items]) => [sha, items.map((item) => item.number)])).toEqual([['tracked', [42]]]);
+  });
+
+  it('falls back to the head commit for a fork and never borrows a same-named branch', () => {
+    const fork = { ...pullRequest('acme', 'widgets', 'main', 7, 'fork-head'), headRepositoryOwner: 'contributor' };
+    const deletedFork = { ...fork, number: 8, headRepositoryOwner: undefined, headRepository: undefined };
+    const bySha = indexPullRequestsBySha(
+      [fork, deletedFork],
+      sources({ remoteBranches: [remoteBranch('origin/main', 'origin', 'main-tip')], remotes: [origin] })
+    );
+
+    expect(bySha.has('main-tip')).toBe(false);
+    expect(bySha.get('fork-head')?.map((item) => item.number)).toEqual([7, 8]);
+  });
+
+  it('leaves out pull requests of other repositories', () => {
+    expect(
+      indexPullRequestsBySha([pullRequest('other', 'project', 'main', 1)], sources({ remotes: [origin] })).size
+    ).toBe(0);
   });
 });
 

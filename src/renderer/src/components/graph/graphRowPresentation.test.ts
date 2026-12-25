@@ -4,7 +4,7 @@ import type { CommitGraphRow } from '@shared/types';
 
 import { laneColor } from '@shared/graph';
 
-import { canExpandGraphTag, graphBranchCheckoutLocation, graphOverrideColor, graphRowAriaLabel, readableTextOn } from './graphRowPresentation';
+import { canExpandGraphTag, graphBranchCheckoutLocation, graphOverrideColor, graphRowAriaLabel, pullRequestLabel, readableTextOn } from './graphRowPresentation';
 
 const baseRow: CommitGraphRow = {
   sha: 'a'.repeat(40),
@@ -59,6 +59,13 @@ describe('graph row accessible labels', () => {
     expect(graphRowAriaLabel(baseRow)).toBe(
       `Initial state, WIP Counts Test, Today, ${'a'.repeat(7)}`
     );
+  });
+});
+
+describe('pull request names', () => {
+  it('says which pull request a commit is the head of, and whether it is a draft', () => {
+    expect(pullRequestLabel({ number: 42, title: 'Add a menu', isDraft: false })).toBe('Pull request #42: Add a menu');
+    expect(pullRequestLabel({ number: 43, title: 'Try a menu', isDraft: true })).toBe('Draft pull request #43: Try a menu');
   });
 });
 

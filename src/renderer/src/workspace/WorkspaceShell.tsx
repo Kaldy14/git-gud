@@ -109,6 +109,7 @@ import {
   gitHubPullRequestDetailQueryOptions,
   gitHubPullRequestInboxQueryOptions,
   useDashboards,
+  useGitHubOpenPullRequests,
   useGitHubPullRequestInbox
 } from '@renderer/queries/github';
 import {
@@ -149,8 +150,10 @@ import {
 import type { ExternalApplication } from '@shared/externalApplications';
 import type { MenuCommand } from '@shared/menuCommands';
 import {
+  combineOpenPullRequests,
   gitHubTagRepository,
   indexPullRequestsByBranch,
+  indexPullRequestsBySha,
   repositoryMatchesGitHubRepository,
   repositoryMatchesPullRequest
 } from '@renderer/workspace/pullRequestBranches';
@@ -634,21 +637,43 @@ export function WorkspaceShell(): ReactElement {
     connectedGitHubProfileId,
     gitHubWorkspaceView?.kind === 'inbox' ? 'interactive' : 'background-monitor'
   );
-  const pullRequestsByBranch = useMemo(
-    () =>
-      indexPullRequestsByBranch(
-        pullRequestInboxQuery.data?.pullRequests ?? [],
-        {
-          localBranches: repositoryQuery.data?.refs.localBranches ?? [],
-          remoteBranches: repositoryQuery.data?.refs.remoteBranches ?? [],
-          remotes: repositoryQuery.data?.remotes ?? []
-        }
-      ),
+  const tagRemote =
+    repositoryQuery.data?.remotes.find((remote) => remote.name === 'origin') ??
+    repositoryQuery.data?.remotes[0];
+  const tagPushRemote = tagRemote?.name;
+  const tagRepository = useMemo(
+    () => gitHubTagRepository(tagRemote, activeGitHubProfile?.githubHost),
+    [activeGitHubProfile?.githubHost, tagRemote]
+  );
+  const openPullRequestsQuery = useGitHubOpenPullRequests(
+    connectedGitHubProfileId && tagRepository && !gitHubWorkspaceView
+      ? { profileId: connectedGitHubProfileId, ...tagRepository }
+      : undefined
+  );
+  const { byBranch: pullRequestsByBranch, bySha: pullRequestsBySha } = useMemo(
+    () => {
+      const sources = {
+        localBranches: repositoryQuery.data?.refs.localBranches ?? [],
+        remoteBranches: repositoryQuery.data?.refs.remoteBranches ?? [],
+        remotes: repositoryQuery.data?.remotes ?? []
+      };
+      const pullRequests = combineOpenPullRequests(
+        tagRepository,
+        openPullRequestsQuery.data,
+        pullRequestInboxQuery.data?.pullRequests ?? []
+      );
+      return {
+        byBranch: indexPullRequestsByBranch(pullRequests, sources),
+        bySha: indexPullRequestsBySha(pullRequests, sources)
+      };
+    },
     [
+      openPullRequestsQuery.data,
       pullRequestInboxQuery.data?.pullRequests,
       repositoryQuery.data?.refs.localBranches,
       repositoryQuery.data?.refs.remoteBranches,
-      repositoryQuery.data?.remotes
+      repositoryQuery.data?.remotes,
+      tagRepository
     ]
   );
   const pullRequestCodexRepoPath = useMemo(() => {
@@ -790,11 +815,6 @@ export function WorkspaceShell(): ReactElement {
       ),
     [repositoryQuery.data?.worktrees]
   );
-  const tagRemote =
-    repositoryQuery.data?.remotes.find((remote) => remote.name === 'origin') ??
-    repositoryQuery.data?.remotes[0];
-  const tagPushRemote = tagRemote?.name;
-  const tagRepository = gitHubTagRepository(tagRemote, activeGitHubProfile?.githubHost);
   const repositoryTags = repositoryQuery.data?.refs.tags;
   const suggestedTagName = useMemo(
     () => suggestNextTagName(repositoryTags ?? []),
@@ -4560,6 +4580,7 @@ export function WorkspaceShell(): ReactElement {
                   remoteBranches={repositoryQuery.data?.refs.remoteBranches}
                   canSetBranchUpstream={Boolean(repositoryQuery.data?.refs.remoteBranches.length)}
                   pullRequestsByBranch={pullRequestsByBranch.local}
+                  pullRequestsBySha={pullRequestsBySha}
                   onCopyBranchName={handleCopyBranchName}
                   onPullBranch={handlePullBranch}
                   onResetBranchToUpstream={handleResetLocalBranchToRemote}

@@ -46,6 +46,7 @@ import type {
   GitHubTagRunsInput,
   GitHubWorkflowRunDetail,
   GitHubWorkflowRunFailureInput,
+  GitHubOpenPullRequestsInput,
   GitHubPullRequestActionResult,
   GitHubPullRequestConflictDetails,
   GitHubPullRequestConflictInput,
@@ -58,6 +59,7 @@ import type {
   GitHubPullRequestReviewInput,
   GitHubPullRequestCommentInput,
   GitHubPullRequestReviewCommentUpdateInput,
+  GitHubPullRequestSummary,
   GitHubRepositorySummary,
   GitProfile,
   GitPublishBranchWithTagInput,
@@ -631,6 +633,10 @@ export type IpcChannelMap = {
     args: [profileId: string];
     result: GitHubPullRequestInbox;
   };
+  'github:open-pull-requests': {
+    args: [input: GitHubOpenPullRequestsInput];
+    result: GitHubPullRequestSummary[];
+  };
   'github:retry-pull-request-suggestions': {
     args: [profileId: string];
     result: void;
@@ -868,6 +874,7 @@ export type RendererApi = {
   ) => Promise<GitHubWorkflowRunDetail>;
   getGitHubWorkflowRunFailedLog: (input: GitHubWorkflowRunFailureInput) => Promise<string>;
   getGitHubPullRequestInbox: (profileId: string) => Promise<GitHubPullRequestInbox>;
+  getGitHubOpenPullRequests: (input: GitHubOpenPullRequestsInput) => Promise<GitHubPullRequestSummary[]>;
   retryGitHubPullRequestSuggestions: (profileId: string) => Promise<void>;
   getGitHubPullRequestDetail: (locator: GitHubPullRequestLocator) => Promise<GitHubPullRequestDetail>;
   getGitHubPullRequestReviewerCandidates: (

@@ -1,5 +1,5 @@
 import { describeWipWorktree } from '@renderer/components/graph/worktreePresentation';
-import type { CommitGraphRow, GraphFile, GraphFileStatus, GraphRefChip } from '@shared/types';
+import type { CommitGraphRow, GitHubPullRequestSummary, GraphFile, GraphFileStatus, GraphRefChip } from '@shared/types';
 
 export const GRAPH_FILE_STATUS_ORDER = ['modified', 'added', 'deleted'] as const;
 
@@ -83,7 +83,11 @@ export function graphBranchCheckoutLocation(
   return linkedWorktreeBranches.has(ref.label) ? 'linked-worktree' : undefined;
 }
 
-export function graphRowAriaLabel(row: CommitGraphRow): string {
+export function pullRequestLabel(pullRequest: Pick<GitHubPullRequestSummary, 'isDraft' | 'number' | 'title'>): string {
+  return `${pullRequest.isDraft ? 'Draft pull request' : 'Pull request'} #${pullRequest.number}: ${pullRequest.title}`;
+}
+
+export function graphRowAriaLabel(row: CommitGraphRow, pullRequests: readonly GitHubPullRequestSummary[] = []): string {
   if (row.node.kind === 'wip') {
     const identity = row.machineWip
       ? `${row.machineWip.name} working directory, read-only${row.machineWip.stale ? ', unreachable' : ''}`
@@ -100,7 +104,7 @@ export function graphRowAriaLabel(row: CommitGraphRow): string {
 
   const refs = row.refs?.map((ref) => ref.machine ? `${ref.label} on ${ref.machine.name}` : ref.label).join(', ');
   const unpushed = row.unpushedOn ? `only on ${row.unpushedOn.map((machine) => machine.name).join(', ')}` : undefined;
-  return [row.subject, row.author.name, row.dateLabel, row.sha.slice(0, 7), refs, unpushed]
+  return [row.subject, row.author.name, row.dateLabel, row.sha.slice(0, 7), refs, ...pullRequests.map(pullRequestLabel), unpushed]
     .filter(Boolean)
     .join(', ');
 }

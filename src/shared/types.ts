@@ -832,7 +832,7 @@ export type AppSettingsInput = Partial<Omit<AppSettings, 'graphColumns'>> & {
 
 export type GraphNodeKind = 'commit' | 'merge' | 'wip' | 'stash';
 
-type RefChipKind = 'branch' | 'remote' | 'tag' | 'stash' | 'wip' | 'machine';
+type RefChipKind = 'branch' | 'remote' | 'tag' | 'stash' | 'wip' | 'machine' | 'pull-request';
 
 /** Another computer whose checkout of this repository is mirrored read-only. */
 export type GraphMachine = {
@@ -1503,6 +1503,8 @@ export type GitHubPullRequestSummary = GitHubPullRequestLocator & {
   baseRefName: string;
   checks: GitHubPullRequestChecks;
 };
+
+export type GitHubOpenPullRequestsInput = Omit<GitHubPullRequestLocator, 'number'>;
 
 export type GitHubPullRequestSuggestion = {
   id: string;

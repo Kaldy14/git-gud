@@ -10,6 +10,7 @@ import {
   gitHubActionsRunsQueryKey,
   gitHubActionsRunsQueryOptions,
   gitHubActionsRunsRefetchInterval,
+  gitHubOpenPullRequestsQueryKey,
   gitHubWorkflowRunFailedLogQueryKey,
   gitHubWorkflowRunFailedLogQueryOptions,
   gitHubPullRequestInboxRefetchInterval,
@@ -177,6 +178,27 @@ describe('GitHub pull request inbox refresh', () => {
     expect(queryClient.getQueryData<GitHubPullRequestInbox>(queryKey)).toEqual(
       inbox([pullRequest(2), pullRequest(3)], 'fresh')
     );
+    queryClient.clear();
+  });
+});
+
+describe('open pull requests after a merge', () => {
+  it('drops the merged one from the graph at once and marks the list for a reload', async () => {
+    const queryClient = new QueryClient();
+    // The graph names the repository as the remote URL does, in lower case.
+    const queryKey = gitHubOpenPullRequestsQueryKey('profile', 'owner', 'repository');
+    const otherKey = gitHubOpenPullRequestsQueryKey('other-profile', 'owner', 'repository');
+    const merged = { ...pullRequest(1), owner: 'Owner' };
+    queryClient.setQueryData(queryKey, [merged, pullRequest(2)]);
+    queryClient.setQueryData(otherKey, [merged]);
+
+    await refreshGitHubPullRequestInboxAfterMerge(queryClient, {
+      profileId: 'profile', owner: 'Owner', repository: 'repository', number: 1
+    });
+
+    expect(queryClient.getQueryData(queryKey)).toEqual([pullRequest(2)]);
+    expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryData(otherKey)).toEqual([merged]);
     queryClient.clear();
   });
 });

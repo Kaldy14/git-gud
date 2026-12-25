@@ -160,6 +160,7 @@ const api: RendererApi = {
   getGitHubWorkflowRunFailedLog: (input) =>
     invoke('github:workflow-run-failed-log', input),
   getGitHubPullRequestInbox: (profileId) => invoke('github:pull-request-inbox', profileId),
+  getGitHubOpenPullRequests: (input) => invoke('github:open-pull-requests', input),
   retryGitHubPullRequestSuggestions: (profileId) => invoke('github:retry-pull-request-suggestions', profileId),
   getGitHubPullRequestDetail: (locator) => invoke('github:pull-request-detail', locator),
   getGitHubPullRequestReviewerCandidates: (locator) =>

@@ -8,6 +8,7 @@ import type {
   GitHubActionsRunsInput,
   GitHubTagRun,
   GitHubTagRunsInput,
+  GitHubOpenPullRequestsInput,
   GitHubPullRequestActionResult,
   GitHubPullRequestCategory,
   GitHubPullRequestCheckOutcome,
@@ -278,6 +279,25 @@ query GitGudPullRequest($owner: String!, $repository: String!, $number: Int!) {
             ... on StatusContext { context state targetUrl }
           }
         }
+      }
+    }
+  }
+}`.trim();
+
+// Everyone's open pull requests in one repository, for the graph labels. Merge state, reviews and checks are
+// left out on purpose: GitHub times out working them out for 100 pull requests of a large repository.
+const OPEN_PULL_REQUESTS_QUERY = `
+query GitGudOpenPullRequests($owner: String!, $repository: String!) {
+  viewer { login }
+  repository(owner: $owner, name: $repository) {
+    pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      nodes {
+        id number title url updatedAt isDraft state reviewDecision
+        viewerCanUpdate changedFiles additions deletions headRefName headRefOid baseRefName
+        author { login avatarUrl }
+        repository { nameWithOwner }
+        headRepository { nameWithOwner }
+        totalCommentsCount
       }
     }
   }
@@ -617,6 +637,15 @@ async function loadGitHubPullRequestInboxForContext(
 
   gitHubPullRequestInboxCache.set(profileId, inbox);
   return inbox;
+}
+
+export async function loadGitHubOpenPullRequests(input: GitHubOpenPullRequestsInput): Promise<GitHubPullRequestSummary[]> {
+  const context = await getGitHubContext(input.profileId);
+  const raw = await runGitHubJson(context, ['api', '--hostname', context.host, 'graphql', '--input', '-'], {
+    query: OPEN_PULL_REQUESTS_QUERY,
+    variables: { owner: input.owner, repository: input.repository }
+  });
+  return parseGitHubOpenPullRequests(raw, input.profileId);
 }
 
 async function loadGitHubPullRequestSuggestions(
@@ -2854,6 +2883,18 @@ export function buildGitHubPullRequestSuggestion(
     pushedAt: candidate.pushedAt,
     compareUrl
   };
+}
+
+export function parseGitHubOpenPullRequests(value: unknown, profileId: string): GitHubPullRequestSummary[] {
+  const data = readRecord(readRecord(value, 'GitHub GraphQL response').data, 'GitHub GraphQL data');
+  const viewerLogin = readNestedString(data, ['viewer', 'login'], 'GitHub viewer login');
+  return readSearchNodes(nestedValue(data, ['repository', 'pullRequests']), 'open pull requests').map((node) => {
+    // GitHub returns no author for a deleted account and shows it as "ghost".
+    const pullRequest = { ...readRecord(node, 'pull request') };
+    pullRequest.author ??= { login: 'ghost' };
+    const isAuthored = readNestedOptionalString(pullRequest, ['author', 'login'])?.toLowerCase() === viewerLogin.toLowerCase();
+    return parsePullRequestSummary(pullRequest, profileId, viewerLogin, isAuthored ? 'authored' : 'review');
+  });
 }
 
 export function parseGitHubPullRequestResponse(
