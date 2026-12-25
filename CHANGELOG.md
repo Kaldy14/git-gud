@@ -10,6 +10,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - The commit graph shows open pull requests as labels beside their branch, whoever wrote them. Hover a label for the title, author and base branch; double-click it to open the pull request.
 
+### Changed
+
+- Repositories with thousands of changed files stay quick. Staging, typing a commit message, scrolling and switching tabs no longer slow down with the number of changes, and reviewing them takes seconds instead of up to a minute.
+- Large file diffs open at once. A diff over about 400 lines appears as plain text first and gets its syntax colours a moment later.
+- The app no longer freezes while it prepares a large review or pull request, or looks up a type in a review.
+- The pull request inbox and pull requests open sooner. Recently pushed branches, and images stored in the repository, appear once they have loaded.
+- Git Gud starts faster and uses less memory.
+
 ## [2026.12.2] - 2026-12-11
 
 ### Added

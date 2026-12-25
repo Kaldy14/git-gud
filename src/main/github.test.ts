@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { GitHubPullRequestSummary } from '@shared/types';
 
-import { analyzeReviewPatchSyntax } from './git/reviewSyntax';
 import {
   buildCompleteFilePatch,
   buildGitHubFileTextBatchQuery,
@@ -723,7 +722,6 @@ describe('GitHub pull request loading', () => {
       viewerLogin: 'reviewer',
       host: 'github.com',
       pullRequests: [],
-      suggestions: [],
       loadedAt: '2026-07-28T09:59:45.000Z'
     };
 
@@ -1350,47 +1348,6 @@ describe('GitHub pull request inbox', () => {
       hasErrors: false
     });
     expect(removedContext?.syntax?.oldNodes.length).toBeGreaterThan(0);
-  });
-
-  it('uses compact prepared syntax after full file context is no longer retained', async () => {
-    const pullRequest = pullRequestSummary();
-    const path = 'src/load-product.ts';
-    const newContents = 'export function loadProduct() { return null; }\n';
-    const file = {
-      ...pullRequestFile(path),
-      status: 'added' as const,
-      additions: 1,
-      deletions: 0,
-      changes: 1,
-      patch: [
-        `diff --git a/${path} b/${path}`,
-        '--- /dev/null',
-        `+++ b/${path}`,
-        '@@ -0,0 +1 @@',
-        '+export function loadProduct() { return null; }'
-      ].join('\n')
-    };
-    const syntax = await analyzeReviewPatchSyntax(
-      path,
-      file.patch,
-      { oldContents: '', newContents },
-      'github-prepared-syntax'
-    );
-    const reviewPlan = await buildGitHubPullRequestReviewPlan(
-      'github.com',
-      pullRequest,
-      'head-sha',
-      [file],
-      [],
-      new Map([[path, syntax]])
-    );
-
-    expect(reviewPlan.fileContexts).toEqual([]);
-    expect(reviewPlan.units[0]?.chunks[0]).toMatchObject({
-      path,
-      role: 'anchor',
-      reviewSection: 'definition'
-    });
   });
 
   it('bounds textual context files in review priority order', async () => {

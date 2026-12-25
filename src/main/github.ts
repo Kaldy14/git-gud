@@ -24,6 +24,7 @@ import type {
   GitHubPullRequestReviewerCandidate,
   GitHubPullRequestReviewerUpdateInput,
   GitHubPullRequestSuggestion,
+  GitHubPullRequestSuggestions,
   GitHubPullRequestReview,
   GitHubPullRequestReviewer,
   GitHubPullRequestReviewComment,
@@ -43,12 +44,13 @@ import type {
   GitReviewPlan,
   GitStatusCode
 } from '@shared/types';
+import { MAX_PULL_REQUEST_IMAGES } from '@shared/ipc';
 import type { FileLineStat } from '@shared/lineBreakdown';
 
 import { findGhExecutable, listProfiles } from './profiles';
-import { buildReviewPlan, type ReviewPatchInput } from './git/reviewPlan';
+import { analyzeReviewPlan, analyzeReviewSyntax } from './git/reviewAnalysis';
+import { createReviewFileContexts, type ReviewPatchInput } from './git/reviewPlan';
 import type { ReviewPatchSyntax } from './git/reviewStructure';
-import { attachReviewSyntax } from './git/reviewSyntaxAttachment';
 import { githubPullRequestReviewPlans } from './githubReviewPlans';
 
 type GitHubContext = {
@@ -125,19 +127,13 @@ type GitHubReviewFileAnalysis = {
   syntaxByPath: Map<string, ReviewPatchSyntax | undefined>;
 };
 
-type GitHubReviewPlanPreparation = {
-  reviewPlan: GitReviewPlan;
-  syntaxByPath: Map<string, ReviewPatchSyntax | undefined>;
-};
-
 type GitHubPullRequestReviewSeed = {
   context: GitHubContext;
   locator: GitHubPullRequestLocator;
-  pullRequest: GitHubPullRequestSummary;
   headSha: string;
   baseSha: string;
   files: GitHubPullRequestFile[];
-  initialPreparation: GitHubReviewPlanPreparation;
+  initialPlan: GitReviewPlan;
   mergeBaseSha: Promise<string | undefined>;
   enrichment?: Promise<GitReviewPlan>;
 };
@@ -614,26 +610,19 @@ async function loadGitHubPullRequestInboxForContext(
   context: GitHubContext,
   profileId: string
 ): Promise<GitHubPullRequestInbox> {
-  const [read, suggestionResult] = await Promise.all([
-    runGitHubJson(context, [
-      'api',
-      'graphql',
-      '--hostname',
-      context.host,
-      '-f',
-      `query=${INBOX_QUERY}`,
-      '-F',
-      'reviewQuery=is:open is:pr archived:false review-requested:@me sort:updated-desc',
-      '-F',
-      'authoredQuery=is:open is:pr archived:false author:@me sort:updated-desc'
-    ]).then((raw) => ({ raw, readAt: new Date().toISOString() })),
-    loadGitHubPullRequestSuggestions(context, profileId)
+  const raw = await runGitHubJson(context, [
+    'api',
+    'graphql',
+    '--hostname',
+    context.host,
+    '-f',
+    `query=${INBOX_QUERY}`,
+    '-F',
+    'reviewQuery=is:open is:pr archived:false review-requested:@me sort:updated-desc',
+    '-F',
+    'authoredQuery=is:open is:pr archived:false author:@me sort:updated-desc'
   ]);
-  const inbox = parseGitHubInboxResponse(read.raw, profileId, context.host);
-  // When GitHub answered, not when the slower branch suggestions finished: a detail read in between is newer.
-  inbox.loadedAt = read.readAt;
-  inbox.suggestions = suggestionResult.suggestions;
-  inbox.suggestionsError = suggestionResult.errorMessage;
+  const inbox = parseGitHubInboxResponse(raw, profileId, context.host);
 
   gitHubPullRequestInboxCache.set(profileId, inbox);
   return inbox;
@@ -648,10 +637,15 @@ export async function loadGitHubOpenPullRequests(input: GitHubOpenPullRequestsIn
   return parseGitHubOpenPullRequests(raw, input.profileId);
 }
 
-async function loadGitHubPullRequestSuggestions(
+/** Branches pushed recently without a pull request. Up to forty requests, so the inbox never waits for them. */
+export async function loadGitHubPullRequestSuggestions(profileId: string): Promise<GitHubPullRequestSuggestions> {
+  return loadGitHubPullRequestSuggestionsForContext(await getGitHubContext(profileId), profileId);
+}
+
+async function loadGitHubPullRequestSuggestionsForContext(
   context: GitHubContext,
   profileId: string
-): Promise<{ suggestions: GitHubPullRequestSuggestion[]; errorMessage?: string }> {
+): Promise<GitHubPullRequestSuggestions> {
   const viewerLogin = context.profile.githubLogin;
   if (!viewerLogin) {
     return { suggestions: [] };
@@ -1607,7 +1601,7 @@ async function loadGitHubPullRequestDetailOnce(
     loadReviewThreadStates(context, locator)
   ]);
   const { pullRequest: summary, viewerLogin, checkRuns } = summaryResult;
-  // When GitHub answered, not when the review plan and images below finished: the renderer compares it
+  // When GitHub answered, not when the review plan below finished: the renderer compares it
   // with the inbox's read time to decide which of the two is newer.
   const readAt = new Date().toISOString();
 
@@ -1617,10 +1611,10 @@ async function loadGitHubPullRequestDetailOnce(
   const files = filesRaw.map(parsePullRequestFile);
   const mergeBaseSha = loadGitHubMergeBaseSha(context, locator, baseSha, headSha);
   // The second metadata read rides along with requests that were already made here, so it adds no wait.
-  const [rereadRaw, baseRefSha, initialPreparation] = await Promise.all([
+  const [rereadRaw, baseRefSha, reviewPlan] = await Promise.all([
     runGitHubJson(context, ['api', '--hostname', context.host, endpoint]),
     loadGitHubBranchHeadSha(context, locator, revision.baseRefName, baseSha),
-    prepareGitHubPullRequestReviewPlan(context.host, summary, headSha, files)
+    buildGitHubPullRequestReviewPlan(context.host, summary, headSha, files)
   ]);
   const describesOneRevision = pullRequestLoadDescribesOneRevision({
     before: revision,
@@ -1629,15 +1623,13 @@ async function loadGitHubPullRequestDetailOnce(
     summary
   });
   if (!describesOneRevision) return undefined;
-  const reviewPlan = initialPreparation.reviewPlan;
   rememberGitHubPullRequestReviewSeed({
     context,
     locator,
-    pullRequest: summary,
     headSha,
     baseSha,
     files,
-    initialPreparation,
+    initialPlan: reviewPlan,
     mergeBaseSha
   });
   githubPullRequestReviewPlans.remember(locator, reviewPlan);
@@ -1650,36 +1642,11 @@ async function loadGitHubPullRequestDetailOnce(
   });
   const conversationComments = conversationCommentsRaw.map(parseConversationComment);
   const reviews = reviewsRaw.map(parseReview);
-  const bodies = [{ body, bodyImageUrls }, ...reviewComments, ...conversationComments, ...reviews];
-  const repositoryImages = new Map<string, string>();
-  // Bound authenticated downloads; broken or oversized images must not block the PR.
-  const sources = [...new Set(bodies.flatMap(item => extractBodyImageUrls(item.body)))];
-  const requests = sources.flatMap(source => {
-    const request = repositoryImageRequest(source, context.host, locator);
-    return request ? [{ source, ...request }] : [];
-  }).slice(0, 12);
-  await Promise.all(requests.map(async ({ source, endpoint: imageEndpoint, mime }) => {
-    try {
-      let file = readRecord(await runGitHubJson(context, ['api', '--hostname', context.host, imageEndpoint]), 'repository image');
-      const size = readNumber(file.size, 'image size');
-      if (file.type !== 'file' || size > 5 * 1024 * 1024) return;
-      if (file.encoding === 'none' && typeof file.sha === 'string' && /^[a-f0-9]{40,64}$/u.test(file.sha)) {
-        file = readRecord(await runGitHubJson(context, ['api', '--hostname', context.host, `${repositoryEndpoint(locator)}/git/blobs/${file.sha}`]), 'image blob');
-      }
-      if (file.encoding !== 'base64' || typeof file.content !== 'string') return;
-      const content = file.content.replace(/\s/gu, '');
-      if (content.length > 7 * 1024 * 1024 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(content)) return;
-      repositoryImages.set(source, `data:${mime};base64,${content}`);
-    } catch {
-      // Retain the original URL so the UI can show its image-unavailable fallback.
-    }
-  }));
-  for (const item of bodies) {
-    for (const source of extractBodyImageUrls(item.body)) {
-      const resolved = repositoryImages.get(source);
-      if (resolved) (item.bodyImageUrls ??= {})[source] = resolved;
-    }
-  }
+  const bodies = [{ body }, ...reviewComments, ...conversationComments, ...reviews];
+  // Downloads can take seconds and megabytes, so the view asks for them once the pull request is on screen.
+  const repositoryImageSources = [...new Set(bodies.flatMap((item) => extractBodyImageUrls(item.body)))]
+    .filter((source) => repositoryImageRequest(source, context.host, locator))
+    .slice(0, MAX_PULL_REQUEST_IMAGES);
 
   const createdAt = readOptionalString(pull.created_at);
   return {
@@ -1687,6 +1654,7 @@ async function loadGitHubPullRequestDetailOnce(
     ...(createdAt ? { createdAt } : {}),
     body,
     bodyImageUrls,
+    ...(repositoryImageSources.length > 0 ? { repositoryImageSources } : {}),
     headSha,
     baseSha,
     baseRefSha,
@@ -1704,6 +1672,34 @@ async function loadGitHubPullRequestDetailOnce(
     checkRuns: summary.headSha === headSha ? checkRuns : undefined,
     loadedAt: readAt
   };
+}
+
+/** Images of the pull request's own repository as data URLs. A broken or oversized one is left out. */
+export async function loadGitHubPullRequestImages(
+  locator: GitHubPullRequestLocator,
+  sources: readonly string[]
+): Promise<Record<string, string>> {
+  const context = await getGitHubContext(locator.profileId);
+  const images = await Promise.all(sources.map(async (source): Promise<Array<[string, string]>> => {
+    const request = repositoryImageRequest(source, context.host, locator);
+    if (!request) return [];
+    try {
+      let file = readRecord(await runGitHubJson(context, ['api', '--hostname', context.host, request.endpoint]), 'repository image');
+      const size = readNumber(file.size, 'image size');
+      if (file.type !== 'file' || size > 5 * 1024 * 1024) return [];
+      if (file.encoding === 'none' && typeof file.sha === 'string' && /^[a-f0-9]{40,64}$/u.test(file.sha)) {
+        file = readRecord(await runGitHubJson(context, ['api', '--hostname', context.host, `${repositoryEndpoint(locator)}/git/blobs/${file.sha}`]), 'image blob');
+      }
+      if (file.encoding !== 'base64' || typeof file.content !== 'string') return [];
+      const content = file.content.replace(/\s/gu, '');
+      if (content.length > 7 * 1024 * 1024 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(content)) return [];
+      return [[source, `data:${request.mime};base64,${content}`]];
+    } catch {
+      // The original URL stays, so the UI can show its image-unavailable fallback.
+      return [];
+    }
+  }));
+  return Object.fromEntries(images.flat());
 }
 
 async function loadReviewThreadStates(context: GitHubContext, locator: GitHubPullRequestLocator) {
@@ -1836,7 +1832,7 @@ async function enrichGitHubPullRequestReviewPlan(
   const mergeBaseSha = await seed.mergeBaseSha;
 
   if (!mergeBaseSha) {
-    return seed.initialPreparation.reviewPlan;
+    return seed.initialPlan;
   }
 
   const analysis = await loadGitHubPullRequestFileAnalysis(
@@ -1844,26 +1840,15 @@ async function enrichGitHubPullRequestReviewPlan(
     seed.locator,
     mergeBaseSha,
     seed.headSha,
-    selectGitHubReviewContextFiles(seed.initialPreparation.reviewPlan, seed.files)
+    selectGitHubReviewContextFiles(seed.initialPlan, seed.files)
   );
-  const preparedSyntaxByPath = new Map(seed.initialPreparation.syntaxByPath);
-
-  for (const [path, syntax] of analysis.syntaxByPath) {
-    preparedSyntaxByPath.set(path, syntax);
-  }
-
-  const enrichedPlan = await buildGitHubPullRequestReviewPlan(
-    seed.context.host,
-    seed.pullRequest,
-    seed.headSha,
-    seed.files,
-    analysis.fileContexts,
-    preparedSyntaxByPath
-  );
-  const reviewPlan = mergeGitHubPullRequestReviewPlanContext(
-    seed.initialPreparation.reviewPlan,
-    enrichedPlan
-  );
+  const contextByPath = new Map(analysis.fileContexts.map((context) => [context.path, context]));
+  // Full files add context to the plan on screen. They never regroup it, so only the contexts are built.
+  const fileContexts = seed.files.flatMap((file) => createReviewFileContexts({
+    ...createGitHubReviewPatch(gitHubReviewRepoPath(seed.context.host, seed.locator), file, contextByPath.get(file.path)),
+    syntax: analysis.syntaxByPath.get(file.path)
+  }));
+  const reviewPlan = mergeGitHubPullRequestReviewPlanContext(seed.initialPlan, { fileContexts });
 
   if (gitHubPullRequestReviewSeeds.get(pullRequestReviewSeedKey(seed.locator)) === seed) {
     githubPullRequestReviewPlans.remember(seed.locator, reviewPlan);
@@ -1874,7 +1859,7 @@ async function enrichGitHubPullRequestReviewPlan(
 
 export function mergeGitHubPullRequestReviewPlanContext(
   initialPlan: GitReviewPlan,
-  enrichedPlan: GitReviewPlan
+  enrichedPlan: Pick<GitReviewPlan, 'fileContexts'>
 ): GitReviewPlan {
   const contextIdByPath = new Map(
     enrichedPlan.fileContexts.map((context) => [context.path, context.id])
@@ -2004,60 +1989,25 @@ export async function buildGitHubPullRequestReviewPlan(
   pullRequest: GitHubPullRequestSummary,
   headSha: string,
   files: GitHubPullRequestFile[],
-  fileContexts: GitHubReviewFileContext[] = [],
-  preparedSyntaxByPath?: ReadonlyMap<string, ReviewPatchSyntax | undefined>
+  fileContexts: GitHubReviewFileContext[] = []
 ): Promise<GitReviewPlan> {
-  const preparation = await prepareGitHubPullRequestReviewPlan(
-    host,
-    pullRequest,
-    headSha,
-    files,
-    fileContexts,
-    preparedSyntaxByPath
-  );
-
-  return preparation.reviewPlan;
-}
-
-async function prepareGitHubPullRequestReviewPlan(
-  host: string,
-  pullRequest: GitHubPullRequestSummary,
-  headSha: string,
-  files: GitHubPullRequestFile[],
-  fileContexts: GitHubReviewFileContext[] = [],
-  preparedSyntaxByPath?: ReadonlyMap<string, ReviewPatchSyntax | undefined>
-): Promise<GitHubReviewPlanPreparation> {
-  const repoPath = `github://${host}/${pullRequest.owner}/${pullRequest.repository}`;
-  const target = {
-    kind: 'branch' as const,
-    name: pullRequest.headRefName,
-    sha: headSha
-  };
+  const repoPath = gitHubReviewRepoPath(host, pullRequest);
   const contextByPath = new Map(fileContexts.map((context) => [context.path, context]));
-  const patches = await mapWithConcurrency(
-    files,
-    GITHUB_REVIEW_CONTEXT_CONCURRENCY,
-    async (file): Promise<ReviewPatchInput> => {
-      const input = createGitHubReviewPatch(repoPath, file, contextByPath.get(file.path));
-
-      if (preparedSyntaxByPath?.has(file.path)) {
-        const syntax = preparedSyntaxByPath.get(file.path);
-        return syntax ? { ...input, syntax } : input;
-      }
-
-      return attachReviewSyntax(repoPath, input);
-    }
+  const plan = await analyzeReviewPlan(
+    repoPath,
+    { kind: 'branch', name: pullRequest.headRefName, sha: headSha },
+    files.map((file) => createGitHubReviewPatch(repoPath, file, contextByPath.get(file.path)))
   );
-  const plan = buildReviewPlan(repoPath, target, patches);
 
   return {
-    reviewPlan: {
-      ...plan,
-      title: pullRequest.title,
-      targetKey: `github-pr:${pullRequest.profileId}:${pullRequest.owner}/${pullRequest.repository}#${pullRequest.number}:${headSha}`
-    },
-    syntaxByPath: new Map(patches.map((patch) => [patch.path, patch.syntax]))
+    ...plan,
+    title: pullRequest.title,
+    targetKey: `github-pr:${pullRequest.profileId}:${pullRequest.owner}/${pullRequest.repository}#${pullRequest.number}:${headSha}`
   };
+}
+
+function gitHubReviewRepoPath(host: string, { owner, repository }: { owner: string; repository: string }): string {
+  return `github://${host}/${owner}/${repository}`;
 }
 
 function createGitHubReviewPatch(
@@ -2125,7 +2075,7 @@ async function loadGitHubPullRequestFileAnalysis(
   files: GitHubPullRequestFile[]
 ): Promise<GitHubReviewFileAnalysis> {
   const analysis = emptyGitHubReviewFileAnalysis();
-  const repoPath = `github://${context.host}/${locator.owner}/${locator.repository}`;
+  const repoPath = gitHubReviewRepoPath(context.host, locator);
   let retainedBytes = 0;
 
   for (let index = 0; index < files.length; index += GITHUB_REVIEW_CONTEXT_BATCH_SIZE) {
@@ -2157,12 +2107,12 @@ async function loadGitHubPullRequestFileAnalysis(
           return undefined;
         }
 
-        const input = await attachReviewSyntax(
+        const syntax = await analyzeReviewSyntax(
           repoPath,
           createGitHubReviewPatch(repoPath, file, fileContext)
         );
 
-        return { fileContext, syntax: input.syntax };
+        return { fileContext, syntax };
       }
     );
 
@@ -2786,7 +2736,6 @@ export function parseGitHubInboxResponse(
     host,
     pullRequests,
     ...(omitted > 0 ? { omittedCount: omitted } : {}),
-    suggestions: [],
     loadedAt: new Date().toISOString()
   };
 }

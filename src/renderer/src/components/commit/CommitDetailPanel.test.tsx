@@ -256,4 +256,33 @@ describe('changed files tree folder staging', () => {
     expect(labelledButton(markup, 'Stage Folder grafana')).toBeUndefined();
     expect(labelledButton(markup, 'Unstage Folder grafana')).toBeUndefined();
   });
+
+  it('mounts only the first rows of a long tree and keeps its folders', () => {
+    const files = Array.from({ length: 2000 }, (_, index): GitFileChangeDetail => ({
+      path: `src/file-${String(index).padStart(4, '0')}.ts`, status: 'modified', staged: false, unstaged: true, conflicted: false
+    }));
+    const markup = renderTree(files, { selectedPath: files[0]!.path });
+
+    expect(section(markup, 'Unstaged files')).toContain('aria-expanded="true"');
+    expect(labelledButton(markup, 'Stage File src/file-0000.ts')).toBeDefined();
+    expect(markup.match(/aria-label="Stage File /g)!.length).toBeLessThan(60);
+  });
+});
+
+describe('long changed files lists', () => {
+  const files = Array.from({ length: 5000 }, (_, index): GitFileChangeDetail => ({
+    path: `src/file-${index}.ts`, status: 'modified', staged: false, unstaged: true, conflicted: false
+  }));
+
+  it('mounts only the rows near the viewport and reserves room for the rest', () => {
+    const markup = renderWip(files);
+
+    expect(markup).toContain('Unstaged files (5000)');
+    expect(markup.match(/aria-label="Stage File /g)!.length).toBeLessThan(60);
+    expect(markup).toContain(`height:${5000 * 36}px`);
+  });
+
+  it('renders every row of a short list', () => {
+    expect(renderWip(files.slice(0, 100)).match(/aria-label="Stage File /g)).toHaveLength(100);
+  });
 });

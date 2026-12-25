@@ -32,6 +32,10 @@ export default defineConfig({
     }
   },
   renderer: {
+    // electron-vite leaves production bundles unminified, which doubles what the window parses at launch.
+    build: {
+      minify: 'esbuild'
+    },
     define: {
       'import.meta.env.VITE_APP_VERSION': JSON.stringify(appVersion),
       'import.meta.env.VITE_RELEASE_NOTES': JSON.stringify(releaseNotes)

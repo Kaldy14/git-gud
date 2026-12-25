@@ -12,6 +12,7 @@ import type {
   GitHubPullRequestInbox,
   GitHubPullRequestLocator,
   GitHubPullRequestReviewerCandidate,
+  GitHubPullRequestSuggestions,
   GitHubPullRequestSummary,
   GitHubRepositorySummary,
   GitReviewPlan
@@ -303,6 +304,24 @@ export function gitHubPullRequestInboxQueryOptions(
   };
 }
 
+/** Checked only while the inbox is open, on the inbox's own cadence. */
+export function useGitHubPullRequestSuggestions(profileId: string | undefined, isInboxOpen: boolean) {
+  return useQuery({
+    queryKey: ['github-pull-request-suggestions', profileId ?? 'none'],
+    queryFn: (): Promise<GitHubPullRequestSuggestions> => {
+      if (!profileId) {
+        throw new Error('A connected GitHub profile is required.');
+      }
+      return window.api.getGitHubPullRequestSuggestions(profileId);
+    },
+    enabled: Boolean(profileId) && isInboxOpen,
+    staleTime: 30_000,
+    refetchOnWindowFocus: 'always',
+    refetchIntervalInBackground: false,
+    refetchInterval: GITHUB_PULL_REQUEST_INTERACTIVE_REFETCH_INTERVAL_MS
+  });
+}
+
 export function gitHubPullRequestInboxRefetchInterval(
   pollingMode: GitHubPollingMode
 ): number {
@@ -324,6 +343,16 @@ export function useGitHubPullRequestDetail(locator: GitHubPullRequestLocator | u
     },
     enabled: Boolean(locator),
     staleTime: 15_000
+  });
+}
+
+/** Images of the pull request's repository, which load after the detail that names them. */
+export function useGitHubPullRequestImages(locator: GitHubPullRequestLocator, sources: string[] | undefined) {
+  return useQuery({
+    queryKey: ['github-pull-request-images', locator.profileId, locator.owner, locator.repository, locator.number, sources],
+    queryFn: () => window.api.getGitHubPullRequestImages(locator, sources ?? []),
+    enabled: Boolean(sources?.length),
+    staleTime: 5 * 60_000
   });
 }
 

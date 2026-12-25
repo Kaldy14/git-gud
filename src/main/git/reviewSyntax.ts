@@ -7,6 +7,7 @@ import {
   reviewSyntaxQueryStatsForTests,
   syntaxIdentifiersForLines
 } from './reviewSyntaxIdentifiers';
+import { syntaxTreeNavigator } from './reviewSyntaxTree';
 import {
   type ReviewPatchSyntax,
   type ReviewStructureProvider,
@@ -192,17 +193,18 @@ function ownersAtLine(
   if (!node) {
     return [];
   }
+  const navigator = syntaxTreeNavigator(tree);
   const classified: Array<{ kind: ReviewSyntaxOwnerKind; name: string; node: SyntaxNode }> = [];
 
   while (node) {
-    const kind = ownerKind(node.type, language);
+    const kind = ownerKind(navigator.type(node), language);
     const name = kind ? ownerName(node, language) : undefined;
 
     if (kind && name) {
       classified.push({ kind, name, node });
     }
 
-    node = node.parent;
+    node = navigator.parent(node);
   }
 
   const owners: ReviewSyntaxOwner[] = [];
@@ -313,13 +315,14 @@ function membersForLines(
   language: ReviewSyntaxLanguage
 ): SyntaxMember[] {
   const members = new Map<string, SyntaxMember>();
+  const navigator = syntaxTreeNavigator(tree);
 
   for (const line of new Set(lines)) {
     const node = syntaxNodeAtLine(tree, sourceLines, line);
     let current = node;
 
     while (current) {
-      const kind = ownerKind(current.type, language);
+      const kind = ownerKind(navigator.type(current), language);
 
       if (kind === 'member' || kind === 'graphql-field') {
         const name = ownerName(current, language);
@@ -331,7 +334,7 @@ function membersForLines(
         break;
       }
 
-      current = current.parent;
+      current = navigator.parent(current);
     }
   }
 

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo } from 'react';
 
-import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { replaceEqualDeep, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 
+import { useIsResting } from '@renderer/lib/useIsResting';
 import { mergeCommitGraphEnrichments } from '@shared/graph';
 import { isRepositoryUnavailableError } from '@shared/repositoryAvailability';
 import type {
@@ -32,6 +33,7 @@ import {
 } from './commitGraphPaging';
 
 const immutableGitObjectStaleTime = Number.POSITIVE_INFINITY;
+const COMMIT_DETAIL_REST_MS = 90;
 
 export const repositoryOverviewQueryKey = (repoPath: string): readonly ['repository-overview', string] => [
   'repository-overview',
@@ -99,6 +101,19 @@ export const agentNotesQueryKey = (repoPath: string): readonly ['agent-notes', s
   repoPath
 ];
 
+/**
+ * Keeps the cached object when a reload found nothing new. Only its `loadedAt` differs then, and a new
+ * object would rebuild an open diff and render the whole workspace on every file save.
+ */
+export function keepUnchangedLoad(previous: unknown, next: unknown): unknown {
+  const shared = replaceEqualDeep(previous, next) as { loadedAt?: string } | undefined;
+  const cached = previous as { loadedAt?: string } | undefined;
+
+  if (!cached || !shared || shared === cached) return shared;
+
+  return replaceEqualDeep(cached, { ...shared, loadedAt: cached.loadedAt }) === cached ? cached : shared;
+}
+
 export function useRepositoryOverview(repoPath: string | undefined) {
   return useQuery({
     queryKey: repoPath ? repositoryOverviewQueryKey(repoPath) : ['repository-overview', 'none'],
@@ -109,6 +124,7 @@ export function useRepositoryOverview(repoPath: string | undefined) {
 
       return window.api.getRepositoryOverview(repoPath);
     },
+    structuralSharing: keepUnchangedLoad,
     enabled: Boolean(repoPath),
     retry: shouldRetryRepositoryQuery,
     staleTime: 1500
@@ -193,6 +209,7 @@ const MACHINE_REFRESH_INTERVAL_MS = 15_000;
  */
 export function useCommitGraphMachines(repoPath: string | undefined) {
   const queryClient = useQueryClient();
+  const hasEnabledMachine = useMachines().data?.some((machine) => machine.enabled) ?? false;
   return useQuery({
     queryKey: ['commit-graph-machines', repoPath ?? 'none'],
     queryFn: async () => {
@@ -202,7 +219,7 @@ export function useCommitGraphMachines(repoPath: string | undefined) {
     enabled: Boolean(repoPath && !repoPath.startsWith('github://')),
     retry: false,
     staleTime: MACHINE_REFRESH_INTERVAL_MS / 2,
-    refetchInterval: MACHINE_REFRESH_INTERVAL_MS
+    refetchInterval: hasEnabledMachine ? MACHINE_REFRESH_INTERVAL_MS : false
   });
 }
 
@@ -420,7 +437,13 @@ export async function prepareRepositoryForProfileTransition(
   ]);
 }
 
+/**
+ * Details of a commit. Holding an arrow key passes many commits a second, and each load starts Git
+ * processes, so a commit reached that way loads once the selection rests. A cached one shows at once.
+ */
 export function useCommitDetail(repoPath: string | undefined, sha: string | undefined) {
+  const isResting = useIsResting(sha, COMMIT_DETAIL_REST_MS);
+
   return useQuery({
     queryKey: repoPath && sha ? commitDetailQueryKey(repoPath, sha) : ['commit-detail', 'none', 'none'],
     queryFn: async (): Promise<GitCommitDetail> => {
@@ -430,7 +453,7 @@ export function useCommitDetail(repoPath: string | undefined, sha: string | unde
 
       return window.api.getCommitDetail(repoPath, sha);
     },
-    enabled: Boolean(repoPath && sha),
+    enabled: Boolean(repoPath && sha && isResting),
     staleTime: immutableGitObjectStaleTime
   });
 }
@@ -466,6 +489,7 @@ export function useWipDetail(repoPath: string | undefined, enabled: boolean) {
 
       return window.api.getWipDetail(repoPath);
     },
+    structuralSharing: keepUnchangedLoad,
     enabled: Boolean(repoPath) && enabled,
     staleTime: 1000
   });
@@ -481,6 +505,7 @@ export function useFileDiff(repoPath: string | undefined, request: GitFileDiffRe
 
       return window.api.getFileDiff(repoPath, request);
     },
+    structuralSharing: keepUnchangedLoad,
     enabled: Boolean(repoPath && request),
     staleTime: request && request.kind !== 'wip' ? immutableGitObjectStaleTime : 1000
   });

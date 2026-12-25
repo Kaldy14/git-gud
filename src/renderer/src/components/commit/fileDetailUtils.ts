@@ -238,6 +238,26 @@ export function buildChangedFileTree(files: GitFileChangeDetail[]): ChangedFileT
   return finalizeDirectoryChildren(root);
 }
 
+export type FlatChangedFileTreeRow = { node: ChangedFileTreeNode; depth: number };
+
+/** The rows a tree shows with these folders open, in display order. */
+export function flattenChangedFileTree(
+  nodes: readonly ChangedFileTreeNode[],
+  expandedPaths: ReadonlySet<string>
+): FlatChangedFileTreeRow[] {
+  const rows: FlatChangedFileTreeRow[] = [];
+
+  function visit(siblings: readonly ChangedFileTreeNode[], depth: number): void {
+    for (const node of siblings) {
+      rows.push({ node, depth });
+      if (node.kind === 'directory' && expandedPaths.has(node.path)) visit(node.children, depth + 1);
+    }
+  }
+
+  visit(nodes, 0);
+  return rows;
+}
+
 export type WipFilePlacement = 'conflict' | 'unstaged' | 'staged';
 
 export type WipFileGroups = Record<WipFilePlacement, GitFileChangeDetail[]>;

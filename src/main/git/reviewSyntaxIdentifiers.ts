@@ -5,6 +5,7 @@ import type {
   ReviewSyntaxIdentifierRole,
   ReviewSyntaxLanguage
 } from './reviewStructure';
+import { syntaxTreeNavigator, type SyntaxTreeNavigator } from './reviewSyntaxTree';
 
 const codeIdentifierTypes = [
   'identifier',
@@ -37,8 +38,7 @@ export function syntaxIdentifiersForLines(
   const identifiers = new Map<string, ReviewSyntaxIdentifier>();
   const nodeTypes = language === 'graphql' ? ['name'] : codeIdentifierTypes;
   const queriedRoles = queryRolesForTree(tree, language);
-  const nonCodeCache = new Map<number, boolean>();
-  const scopeCache = new Map<number, string | undefined>();
+  const navigator = syntaxTreeNavigator(tree);
   const sortedLines = [...positiveLines].sort((a, b) => a - b);
 
   // Coalesce nearby lines into contiguous ranges to minimize WASM descendantsOfType crossings.
@@ -60,13 +60,13 @@ export function syntaxIdentifiersForLines(
 
     for (let i = 0; i < nodes.length; i += 1) {
       const node = nodes[i];
-      if (!node || !positiveLines.has(node.startPosition.row + 1) || hasNonCodeAncestorCached(node, nonCodeCache)) {
+      if (!node || !positiveLines.has(node.startPosition.row + 1) || hasNonCodeAncestor(node, navigator)) {
         continue;
       }
 
-      const role = queriedRoles.get(node.id) ?? identifierRole(node, language);
-      const scope = syntaxScopeCached(node, language, scopeCache);
-      const qualifiedName = qualifiedIdentifierName(node, role, scope, language);
+      const role = queriedRoles.get(node.id) ?? identifierRole(node, language, navigator);
+      const scope = syntaxScope(node, language, navigator);
+      const qualifiedName = qualifiedIdentifierName(node, role, scope, language, navigator);
       const identifier = {
         name: node.text,
         role,
@@ -155,7 +155,8 @@ function qualifiedIdentifierName(
   node: SyntaxNode,
   role: ReviewSyntaxIdentifierRole,
   scope: string | undefined,
-  language: ReviewSyntaxLanguage
+  language: ReviewSyntaxLanguage,
+  navigator: SyntaxTreeNavigator
 ): string | undefined {
   if (role === 'declaration' || role === 'member') {
     return scope;
@@ -166,25 +167,28 @@ function qualifiedIdentifierName(
   }
 
   if (role === 'reference' || role === 'call') {
-    const memberExpression = nearestPropertyAccess(node);
+    const memberExpression = nearestPropertyAccess(node, navigator);
     return memberExpression?.text;
   }
 
   return undefined;
 }
 
-function nearestPropertyAccess(node: SyntaxNode): SyntaxNode | undefined {
-  let current = node.parent;
+function nearestPropertyAccess(node: SyntaxNode, navigator: SyntaxTreeNavigator): SyntaxNode | undefined {
+  let current = navigator.parent(node);
 
-  while (current && !statementBoundaryNodes.has(current.type)) {
-    if (
-      (current.type === 'member_expression' || current.type === 'subscript_expression') &&
-      containsNode(current, node)
-    ) {
+  while (current) {
+    const type = navigator.type(current);
+
+    if (statementBoundaryNodes.has(type)) {
+      return undefined;
+    }
+
+    if ((type === 'member_expression' || type === 'subscript_expression') && containsNode(current, node)) {
       return current;
     }
 
-    current = current.parent;
+    current = navigator.parent(current);
   }
 
   return undefined;
@@ -192,108 +196,116 @@ function nearestPropertyAccess(node: SyntaxNode): SyntaxNode | undefined {
 
 function identifierRole(
   node: SyntaxNode,
-  language: ReviewSyntaxLanguage
+  language: ReviewSyntaxLanguage,
+  navigator: SyntaxTreeNavigator
 ): ReviewSyntaxIdentifierRole {
   if (language === 'graphql') {
-    return graphqlIdentifierRole(node);
+    return graphqlIdentifierRole(node, navigator);
   }
 
-  const parent = node.parent;
+  const parent = navigator.parent(node);
+  const parentType = parent ? navigator.type(parent) : '';
 
-  if (parent && isNameField(parent, node)) {
-    if (codeMemberNodes.has(parent.type)) {
+  // Only these parents name something, so other identifiers skip the field lookup.
+  if (parent && (codeMemberNodes.has(parentType) || codeDeclarationNodes.has(parentType)) && isNameField(parent, node)) {
+    if (codeMemberNodes.has(parentType)) {
       return 'member';
     }
 
-    if (codeDeclarationNodes.has(parent.type)) {
+    if (codeDeclarationNodes.has(parentType)) {
       return 'declaration';
     }
   }
 
-  if (hasAncestor(node, codeImportNodes)) {
+  if (hasAncestor(node, codeImportNodes, navigator)) {
     return 'import';
   }
 
-  if (hasAncestor(node, codeDecoratorNodes)) {
+  if (hasAncestor(node, codeDecoratorNodes, navigator)) {
     return 'decorator';
   }
 
-  if (isCallTarget(node)) {
+  if (isCallTarget(node, navigator)) {
     return 'call';
   }
 
-  if (node.type === 'type_identifier' || hasAncestor(node, codeTypeNodes)) {
+  if (navigator.type(node) === 'type_identifier' || hasAncestor(node, codeTypeNodes, navigator)) {
     return 'type-reference';
   }
 
   return 'reference';
 }
 
-function graphqlIdentifierRole(node: SyntaxNode): ReviewSyntaxIdentifierRole {
-  const parent = node.parent;
+function graphqlIdentifierRole(node: SyntaxNode, navigator: SyntaxTreeNavigator): ReviewSyntaxIdentifierRole {
+  const parent = navigator.parent(node);
 
   if (!parent) {
     return 'reference';
   }
 
-  if (parent.type === 'named_type') {
+  const parentType = navigator.type(parent);
+
+  if (parentType === 'named_type') {
     return 'type-reference';
   }
 
-  if (graphqlMemberNodes.has(parent.type) && firstDirectName(parent)?.equals(node)) {
+  if (graphqlMemberNodes.has(parentType) && firstDirectName(parent)?.equals(node)) {
     return 'member';
   }
 
-  if (graphqlDeclarationNodes.has(parent.type) && firstDirectName(parent)?.equals(node)) {
+  if (graphqlDeclarationNodes.has(parentType) && firstDirectName(parent)?.equals(node)) {
     return 'declaration';
   }
 
   return 'reference';
 }
 
-function syntaxScopeCached(
+function syntaxScope(
   node: SyntaxNode,
   language: ReviewSyntaxLanguage,
-  cache: Map<number, string | undefined>
+  navigator: SyntaxTreeNavigator
 ): string | undefined {
-  const parent = node.parent;
-  if (!parent) {
-    return undefined;
-  }
-  return nodeScopeChain(parent, language, cache);
+  const parent = navigator.parent(node);
+  return parent ? nodeScopeChain(parent, language, navigator) : undefined;
 }
 
 function nodeScopeChain(
   node: SyntaxNode,
   language: ReviewSyntaxLanguage,
-  cache: Map<number, string | undefined>
+  navigator: SyntaxTreeNavigator
 ): string | undefined {
-  const cached = cache.get(node.id);
-  if (cached !== undefined || cache.has(node.id)) {
+  const cached = navigator.scopes.get(node.id);
+  if (cached !== undefined || navigator.scopes.has(node.id)) {
     return cached;
   }
 
-  const parentScope = node.parent ? nodeScopeChain(node.parent, language, cache) : undefined;
-  const ownName = syntaxOwnerName(node, language);
+  const parentScope = syntaxScope(node, language, navigator);
+  const ownName = syntaxOwnerName(node, language, navigator);
   const result = ownName
     ? parentScope
       ? `${parentScope}.${ownName}`
       : ownName
     : parentScope;
-  cache.set(node.id, result);
+  navigator.scopes.set(node.id, result);
   return result;
 }
 
-function syntaxOwnerName(node: SyntaxNode, language: ReviewSyntaxLanguage): string | undefined {
+function syntaxOwnerName(
+  node: SyntaxNode,
+  language: ReviewSyntaxLanguage,
+  navigator: SyntaxTreeNavigator
+): string | undefined {
+  const type = navigator.type(node);
+
   if (language === 'graphql') {
-    if (graphqlDeclarationNodes.has(node.type) || graphqlMemberNodes.has(node.type)) {
+    if (graphqlDeclarationNodes.has(type) || graphqlMemberNodes.has(type)) {
       return firstDirectName(node)?.text;
     }
 
     return undefined;
   }
 
-  if (!codeDeclarationNodes.has(node.type) && !codeMemberNodes.has(node.type)) {
+  if (!codeDeclarationNodes.has(type) && !codeMemberNodes.has(type)) {
     return undefined;
   }
 
@@ -308,22 +320,22 @@ function isNameField(parent: SyntaxNode, node: SyntaxNode): boolean {
   return parent.childForFieldName('name')?.equals(node) ?? false;
 }
 
-function isCallTarget(node: SyntaxNode): boolean {
-  let current: SyntaxNode | null = node;
+function isCallTarget(node: SyntaxNode, navigator: SyntaxTreeNavigator): boolean {
+  let parent = navigator.parent(node);
 
-  while (current?.parent) {
-    const parent: SyntaxNode = current.parent;
+  while (parent) {
+    const type = navigator.type(parent);
 
-    if (parent.type === 'call_expression') {
+    if (type === 'call_expression') {
       const target = parent.childForFieldName('function');
       return target ? containsNode(target, node) : false;
     }
 
-    if (statementBoundaryNodes.has(parent.type)) {
+    if (statementBoundaryNodes.has(type)) {
       return false;
     }
 
-    current = parent;
+    parent = navigator.parent(parent);
   }
 
   return false;
@@ -333,39 +345,34 @@ function containsNode(container: SyntaxNode, node: SyntaxNode): boolean {
   return container.startIndex <= node.startIndex && container.endIndex >= node.endIndex;
 }
 
-function hasAncestor(node: SyntaxNode, types: ReadonlySet<string>): boolean {
-  let current = node.parent;
+function hasAncestor(node: SyntaxNode, types: ReadonlySet<string>, navigator: SyntaxTreeNavigator): boolean {
+  let current = navigator.parent(node);
 
   while (current) {
-    if (types.has(current.type)) {
+    const type = navigator.type(current);
+
+    if (types.has(type)) {
       return true;
     }
 
-    if (statementBoundaryNodes.has(current.type)) {
+    if (statementBoundaryNodes.has(type)) {
       return false;
     }
 
-    current = current.parent;
+    current = navigator.parent(current);
   }
 
   return false;
 }
 
-function hasNonCodeAncestorCached(
-  node: SyntaxNode,
-  cache: Map<number, boolean>
-): boolean {
-  const cached = cache.get(node.id);
+function hasNonCodeAncestor(node: SyntaxNode, navigator: SyntaxTreeNavigator): boolean {
+  const cached = navigator.nonCodeNodes.get(node.id);
   if (cached !== undefined) {
     return cached;
   }
-  if (nonCodeNodes.has(node.type)) {
-    cache.set(node.id, true);
-    return true;
-  }
-  const parent = node.parent;
-  const result = parent ? hasNonCodeAncestorCached(parent, cache) : false;
-  cache.set(node.id, result);
+  const parent = nonCodeNodes.has(navigator.type(node)) ? undefined : navigator.parent(node);
+  const result = parent === undefined || (parent !== null && hasNonCodeAncestor(parent, navigator));
+  navigator.nonCodeNodes.set(node.id, result);
   return result;
 }
 

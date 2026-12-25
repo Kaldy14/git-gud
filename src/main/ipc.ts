@@ -93,8 +93,10 @@ import {
   loadGitHubWorkflowRunDetail,
   loadGitHubWorkflowRunFailedLog,
   loadGitHubPullRequestDetail,
+  loadGitHubPullRequestImages,
   loadGitHubPullRequestInbox,
   loadGitHubOpenPullRequests,
+  loadGitHubPullRequestSuggestions,
   clearGitHubPullRequestSuggestionCache,
   loadGitHubPullRequestReviewerCandidates,
   loadGitHubPullRequestReviewPlan,
@@ -108,8 +110,7 @@ import {
 } from './github';
 import { githubPullRequestReviewPlans } from './githubReviewPlans';
 import { validateRepository } from './git/repoInspector';
-import { clearReviewSyntaxCache, clearReviewSyntaxCacheForRepository } from './git/reviewSyntax';
-import { resolveReviewTypeDefinition } from './git/reviewTypeDefinition';
+import { clearReviewAnalysisCache, findReviewTypeDefinition } from './git/reviewAnalysis';
 import type { RepoWatcherRegistry } from './git/watcher';
 import { validateIpcArgs } from './ipcValidation';
 import { isTrustedRendererUrl } from './ipcSecurity';
@@ -383,7 +384,7 @@ export function registerIpcHandlers(
       return null;
     }
 
-    clearReviewSyntaxCacheForRepository(tab.path);
+    clearReviewAnalysisCache(tab.path);
     return syncWorkspaceWatchers(replaceWorkspaceRepository(tab.id, repository), repoWatchers);
   }
 
@@ -485,7 +486,7 @@ export function registerIpcHandlers(
     const workspace = syncWorkspaceWatchers(replaceWorkspaceRepository(tabId, repository), repoWatchers);
 
     if (!workspace.tabs.some((tab) => tab.path === previousPath)) {
-      clearReviewSyntaxCacheForRepository(previousPath);
+      clearReviewAnalysisCache(previousPath);
     }
 
     return workspace;
@@ -502,7 +503,7 @@ export function registerIpcHandlers(
     const workspace = syncWorkspaceWatchers(closeWorkspaceTab(tabId), repoWatchers);
 
     if (repoPath) {
-      clearReviewSyntaxCacheForRepository(repoPath);
+      clearReviewAnalysisCache(repoPath);
     }
 
     return workspace;
@@ -585,7 +586,7 @@ export function registerIpcHandlers(
 
     const tab = repoPath.startsWith('github://') ? undefined : getOpenRepositoryTab(repoPath);
 
-    return resolveReviewTypeDefinition({
+    return findReviewTypeDefinition({
       repoPath: repoPath.startsWith('github://') ? undefined : repoPath,
       gitEnv: tab ? createProfileCommandEnv(tab.assignedProfileId) : undefined,
       target: input.target,
@@ -877,6 +878,7 @@ export function registerIpcHandlers(
   );
   handle('github:pull-request-inbox', (_event, profileId) => loadGitHubPullRequestInbox(profileId));
   handle('github:open-pull-requests', (_event, input) => loadGitHubOpenPullRequests(input));
+  handle('github:pull-request-suggestions', (_event, profileId) => loadGitHubPullRequestSuggestions(profileId));
   handle('github:retry-pull-request-suggestions', (_event, profileId) => clearGitHubPullRequestSuggestionCache(profileId));
   handle('github:pull-request-detail', (_event, locator) => loadGitHubPullRequestDetail(locator));
   handle('github:pull-request-reviewer-candidates', (_event, locator) =>
@@ -885,6 +887,7 @@ export function registerIpcHandlers(
   handle('github:update-pull-request-reviewer', (_event, input) =>
     updateGitHubPullRequestReviewer(input)
   );
+  handle('github:pull-request-images', (_event, locator, sources) => loadGitHubPullRequestImages(locator, sources));
   handle('github:pull-request-review-plan', (_event, locator, headSha, baseSha) =>
     loadGitHubPullRequestReviewPlan(locator, headSha, baseSha)
   );
@@ -920,7 +923,7 @@ export function registerIpcHandlers(
       throw new Error(`Profile ${profileId} does not exist.`);
     }
 
-    clearReviewSyntaxCache();
+    clearReviewAnalysisCache();
     return syncWorkspaceWatchers(activateWorkspaceProfile(profileId), repoWatchers);
   });
   handle('repo:assign-profile', async (_event, repoPath, profileId) => {

@@ -47,6 +47,22 @@ async function screenshot(name) {
   report.screenshots.push(path);
 }
 
+// The changed files list mounts only the rows near its viewport, so scroll until the file's row exists.
+async function revealFile(title) {
+  const found = await evaluate(`(async () => {
+    const row = () => document.querySelector('button[title=${JSON.stringify(title)}]');
+    let list = document.querySelector('.wip-file-row');
+    while (list && !/auto|scroll/.test(getComputedStyle(list).overflowY)) list = list.parentElement;
+    for (let top = 0; list && !row() && top < list.scrollHeight; top += list.clientHeight) {
+      list.scrollTop = top;
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    }
+    row()?.scrollIntoView({ block: 'center' });
+    return Boolean(row());
+  })()`);
+  assert.ok(found, `${title} is not in the changed files list.`);
+}
+
 const repoPath = join(root, 'large-repository');
 await mkdir(repoPath);
 git(repoPath, 'init', '-b', 'main');
@@ -216,6 +232,7 @@ try {
   await agent('find', 'role', 'button', 'click', '--name', 'Close diff', '--exact');
   report.checks.push({ name: 'Staged rename keeps both paths', pass: true });
 
+  await revealFile('binary.dat');
   await agent('snapshot', '-i');
   await agent('find', 'title', 'binary.dat', 'click', '--exact');
   await waitFor(() => evaluate('document.body.innerText.includes("Binary") || document.body.innerText.includes("binary")'));

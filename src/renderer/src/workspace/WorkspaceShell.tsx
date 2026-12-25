@@ -110,7 +110,8 @@ import {
   gitHubPullRequestInboxQueryOptions,
   useDashboards,
   useGitHubOpenPullRequests,
-  useGitHubPullRequestInbox
+  useGitHubPullRequestInbox,
+  useGitHubPullRequestSuggestions
 } from '@renderer/queries/github';
 import {
   markDashboardActionAlertsRead,
@@ -637,6 +638,10 @@ export function WorkspaceShell(): ReactElement {
     connectedGitHubProfileId,
     gitHubWorkspaceView?.kind === 'inbox' ? 'interactive' : 'background-monitor'
   );
+  const pullRequestSuggestionsQuery = useGitHubPullRequestSuggestions(
+    connectedGitHubProfileId,
+    gitHubWorkspaceView?.kind === 'inbox'
+  );
   const tagRemote =
     repositoryQuery.data?.remotes.find((remote) => remote.name === 'origin') ??
     repositoryQuery.data?.remotes[0];
@@ -788,23 +793,22 @@ export function WorkspaceShell(): ReactElement {
   );
   const isRecoveringRepository =
     recoveringRepoPath === activeTab?.path || shouldRecoverRepository;
-  const unfilteredGraphRows = useMemo(
-    () => syncWipGraphRow(graphQuery.data?.rows ?? emptyGraphRows, repositoryQuery.data?.status),
-    [graphQuery.data?.rows, repositoryQuery.data?.status]
-  );
   const branchVisibilityRepositoryKey = activeTab?.commonDir;
   const branchVisibility = branchVisibilityRepositoryKey
     ? (branchVisibilityByRepository[branchVisibilityRepositoryKey] ?? EMPTY_BRANCH_VISIBILITY)
     : EMPTY_BRANCH_VISIBILITY;
+  const repositoryRefs = repositoryQuery.data?.refs;
+  const loadedGraphRows = graphQuery.data?.rows ?? emptyGraphRows;
+  // Hiding a branch lays out the whole history again, so it must not depend on the status, which changes on every save.
+  const visibleGraphRows = useMemo(
+    () => repositoryRefs
+      ? filterGraphRowsByBranchVisibility(loadedGraphRows, repositoryRefs, branchVisibility)
+      : loadedGraphRows,
+    [branchVisibility, loadedGraphRows, repositoryRefs]
+  );
   const graphRows = useMemo(
-    () => repositoryQuery.data
-      ? filterGraphRowsByBranchVisibility(
-          unfilteredGraphRows,
-          repositoryQuery.data.refs,
-          branchVisibility
-        )
-      : unfilteredGraphRows,
-    [branchVisibility, repositoryQuery.data, unfilteredGraphRows]
+    () => syncWipGraphRow(visibleGraphRows, repositoryQuery.data?.status),
+    [visibleGraphRows, repositoryQuery.data?.status]
   );
   const linkedWorktreeBranches = useMemo(
     () =>
@@ -4332,6 +4336,7 @@ export function WorkspaceShell(): ReactElement {
                 key={activeGitHubProfile?.id ?? ''}
                 profile={activeGitHubProfile}
                 inbox={pullRequestInboxQuery.data}
+                suggestions={pullRequestSuggestionsQuery.data}
                 isLoading={pullRequestInboxQuery.isLoading}
                 isRefreshing={pullRequestInboxQuery.isFetching && !pullRequestInboxQuery.isLoading}
                 errorMessage={
@@ -4339,7 +4344,10 @@ export function WorkspaceShell(): ReactElement {
                     ? pullRequestInboxQuery.error.message
                     : undefined
                 }
-                onRefresh={() => void pullRequestInboxQuery.refetch()}
+                onRefresh={() => {
+                  void pullRequestInboxQuery.refetch();
+                  void pullRequestSuggestionsQuery.refetch();
+                }}
                 onClose={handleClosePullRequestWorkspace}
                 onOpenProfileSettings={handleOpenProfileSettings}
                 onSelectPullRequest={(pullRequest, openGuide, openBugFinder) =>

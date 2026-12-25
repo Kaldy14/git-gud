@@ -52,6 +52,7 @@ import type {
   GitHubPullRequestConflictInput,
   GitHubPullRequestDetail,
   GitHubPullRequestInbox,
+  GitHubPullRequestSuggestions,
   GitHubPullRequestLocator,
   GitHubPullRequestMergeInput,
   GitHubPullRequestReviewerCandidate,
@@ -126,6 +127,7 @@ export type GitHubPullRequestJobStatesResult = {
   bugFinders: BugFinderResult[];
 };
 
+export const MAX_PULL_REQUEST_IMAGES = 12;
 export const MAX_GITHUB_TAG_RUN_BATCH = 25;
 
 export type IpcChannelMap = {
@@ -637,6 +639,10 @@ export type IpcChannelMap = {
     args: [input: GitHubOpenPullRequestsInput];
     result: GitHubPullRequestSummary[];
   };
+  'github:pull-request-suggestions': {
+    args: [profileId: string];
+    result: GitHubPullRequestSuggestions;
+  };
   'github:retry-pull-request-suggestions': {
     args: [profileId: string];
     result: void;
@@ -652,6 +658,10 @@ export type IpcChannelMap = {
   'github:update-pull-request-reviewer': {
     args: [input: GitHubPullRequestReviewerUpdateInput];
     result: GitHubPullRequestActionResult;
+  };
+  'github:pull-request-images': {
+    args: [locator: GitHubPullRequestLocator, sources: string[]];
+    result: Record<string, string>;
   };
   'github:pull-request-review-plan': {
     args: [locator: GitHubPullRequestLocator, headSha: string, baseSha: string];
@@ -875,6 +885,7 @@ export type RendererApi = {
   getGitHubWorkflowRunFailedLog: (input: GitHubWorkflowRunFailureInput) => Promise<string>;
   getGitHubPullRequestInbox: (profileId: string) => Promise<GitHubPullRequestInbox>;
   getGitHubOpenPullRequests: (input: GitHubOpenPullRequestsInput) => Promise<GitHubPullRequestSummary[]>;
+  getGitHubPullRequestSuggestions: (profileId: string) => Promise<GitHubPullRequestSuggestions>;
   retryGitHubPullRequestSuggestions: (profileId: string) => Promise<void>;
   getGitHubPullRequestDetail: (locator: GitHubPullRequestLocator) => Promise<GitHubPullRequestDetail>;
   getGitHubPullRequestReviewerCandidates: (
@@ -883,6 +894,10 @@ export type RendererApi = {
   updateGitHubPullRequestReviewer: (
     input: GitHubPullRequestReviewerUpdateInput
   ) => Promise<GitHubPullRequestActionResult>;
+  getGitHubPullRequestImages: (
+    locator: GitHubPullRequestLocator,
+    sources: string[]
+  ) => Promise<Record<string, string>>;
   getGitHubPullRequestReviewPlan: (
     locator: GitHubPullRequestLocator,
     headSha: string,

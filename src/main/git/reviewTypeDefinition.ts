@@ -47,6 +47,8 @@ type ProjectSource = Pick<
 
 type CachedGitLayer = {
   files: ReadonlySet<string>;
+  /** Names of the folders directly inside each folder that holds files, by repository path. */
+  folders: ReadonlyMap<string, ReadonlySet<string>>;
   contents: Map<string, string | undefined>;
 };
 
@@ -210,7 +212,7 @@ function createProjectSource(
       return ts.sys.directoryExists?.(normalizedDirectory) ?? false;
     }
     return normalizedDirectory === normalizePath(projectRoot) ||
-      [...sourceFiles].some((path) => isContained(normalizedDirectory, path));
+      gitLayer.folders.has(relativePath(normalizedDirectory));
   };
 
   return {
@@ -235,13 +237,8 @@ function createProjectSource(
     getDirectories: (directory) => {
       const normalizedDirectory = normalizePath(directory);
       if (!isInsideProject(normalizedDirectory)) return ts.sys.getDirectories(directory);
-      return [...new Set(
-        [...sourceFiles]
-          .filter((path) => isContained(normalizedDirectory, path))
-          .map((path) => relative(normalizedDirectory, path).split(sep)[0])
-          .filter((segment): segment is string => Boolean(segment))
-          .map((segment) => resolve(normalizedDirectory, segment))
-      )];
+      return [...gitLayer.folders.get(relativePath(normalizedDirectory)) ?? []]
+        .map((name) => resolve(normalizedDirectory, name));
     },
     useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames
   };
@@ -267,8 +264,10 @@ function loadGitLayer(
     maxBuffer: MAX_GIT_TREE_BYTES,
     timeout: 5_000
   });
+  const files = new Set(result.status === 0 ? result.stdout.split('\0').filter(Boolean) : []);
   const layer: CachedGitLayer = {
-    files: new Set(result.status === 0 ? result.stdout.split('\0').filter(Boolean) : []),
+    files,
+    folders: indexFolders(files),
     contents: new Map()
   };
 
@@ -283,6 +282,28 @@ function loadGitLayer(
   }
 
   return layer;
+}
+
+/** Module resolution asks for folders thousands of times, too often to scan every path each time. */
+function indexFolders(files: ReadonlySet<string>): Map<string, Set<string>> {
+  const folders = new Map<string, Set<string>>();
+
+  for (const file of files) {
+    let folder = file.slice(0, Math.max(0, file.lastIndexOf('/')));
+    let isKnown = folders.has(folder);
+    if (!isKnown) folders.set(folder, new Set());
+
+    while (folder && !isKnown) {
+      const separatorIndex = folder.lastIndexOf('/');
+      const parent = folder.slice(0, Math.max(0, separatorIndex));
+      isKnown = folders.has(parent);
+      if (!isKnown) folders.set(parent, new Set());
+      folders.get(parent)!.add(folder.slice(separatorIndex + 1));
+      folder = parent;
+    }
+  }
+
+  return folders;
 }
 
 function createReviewTypeDefinitionProject(

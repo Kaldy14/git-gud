@@ -47,6 +47,9 @@ describe('pull request creation suggestions', () => {
           viewerLogin: 'developer',
           host: 'github.com',
           pullRequests: [],
+          loadedAt: new Date().toISOString()
+        },
+        suggestions: {
           suggestions: [{
             id: 'acme/widgets:feature/recent-work',
             owner: 'acme',
@@ -56,8 +59,7 @@ describe('pull request creation suggestions', () => {
             headSha: 'head-sha',
             pushedAt: new Date().toISOString(),
             compareUrl: 'https://github.com/acme/widgets/compare/main...feature%2Frecent-work?quick_pull=1'
-          }],
-          loadedAt: new Date().toISOString()
+          }]
         },
         isLoading: false,
         isRefreshing: false,

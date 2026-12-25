@@ -101,27 +101,7 @@ export function buildReviewPlan(
   const chunks = patches.flatMap(parseReviewPatch);
   const units = groupReviewChunks(chunks);
   assertCanonicalChunkOwnership(chunks, units);
-  const fileContexts = patches.flatMap((patch): GitReviewFileContext[] => {
-    if (!patch.fileContext) {
-      return [];
-    }
-
-    return [{
-      id: reviewFileContextId(patch.path, patch.source),
-      path: patch.path,
-      originalPath: patch.originalPath,
-      source: patch.source,
-      ...patch.fileContext,
-      syntax: patch.syntax
-        ? {
-            language: patch.syntax.language,
-            oldNodes: patch.syntax.oldNodes,
-            newNodes: patch.syntax.newNodes,
-            hasErrors: patch.syntax.hasErrors
-          }
-        : undefined
-    }];
-  });
+  const fileContexts = patches.flatMap(createReviewFileContexts);
 
   return {
     repoPath,
@@ -138,6 +118,29 @@ export function buildReviewPlan(
     reviewedChunkIds: [],
     loadedAt: new Date().toISOString()
   };
+}
+
+/** The file context a patch contributes to its plan: none when the full files were not loaded. */
+export function createReviewFileContexts(patch: ReviewPatchInput): GitReviewFileContext[] {
+  if (!patch.fileContext) {
+    return [];
+  }
+
+  return [{
+    id: reviewFileContextId(patch.path, patch.source),
+    path: patch.path,
+    originalPath: patch.originalPath,
+    source: patch.source,
+    ...patch.fileContext,
+    syntax: patch.syntax
+      ? {
+          language: patch.syntax.language,
+          oldNodes: patch.syntax.oldNodes,
+          newNodes: patch.syntax.newNodes,
+          hasErrors: patch.syntax.hasErrors
+        }
+      : undefined
+  }];
 }
 
 function createReviewSourceFingerprint(

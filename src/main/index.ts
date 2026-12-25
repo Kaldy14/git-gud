@@ -14,6 +14,8 @@ import {
 
 import { RepoWatcherRegistry } from './git/watcher';
 import { gitExecutor } from './git/exec';
+import { setReviewAnalysisWorkerFactory } from './git/reviewAnalysis';
+import createReviewAnalysisWorker from './git/reviewAnalysis.worker?nodeWorker';
 import { registerIpcHandlers } from './ipc';
 import { cleanupExpiredPullRequestWorktrees } from './managedPullRequestWorktrees';
 import { isTrustedRendererUrl } from './ipcSecurity';
@@ -247,6 +249,7 @@ app.whenReady().then(() => {
     app.dock?.setIcon(iconPath);
   }
 
+  setReviewAnalysisWorkerFactory(() => createReviewAnalysisWorker({}));
   stopRepositoryAutoFetch = registerIpcHandlers(repoWatchers, applicationUpdater, is.dev);
   repoWatchers.sync(getWorkspace().tabs);
   void cleanupExpiredPullRequestWorktrees().catch((error: unknown) => {

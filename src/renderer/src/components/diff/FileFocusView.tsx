@@ -1,7 +1,7 @@
-import type { KeyboardEvent, MouseEvent, ReactElement } from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { FileDiffOptions } from '@pierre/diffs';
-import { PatchDiff, WorkerPoolContext } from '@pierre/diffs/react';
+import type { ContextType, KeyboardEvent, MouseEvent, ReactElement } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { FileDiffOptions, VirtualFileMetrics } from '@pierre/diffs';
+import { PatchDiff, Virtualizer, WorkerPoolContext } from '@pierre/diffs/react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ContextMenu as ContextMenuPrimitive } from 'radix-ui';
 import {
@@ -58,7 +58,19 @@ import {
   parseStageablePatchHunks,
   type StageablePatchHunk
 } from '@renderer/components/diff/stageablePatch';
+import { patchRenderMode } from '@renderer/components/diff/patchRenderMode';
 import { useDiffSyntaxHighlighter } from '@renderer/components/diff/useDiffSyntaxHighlighter';
+
+// The rendered sizes of `.gg-diff` lines and DIFF_SEPARATOR_CSS separators; the virtualizer places lines by them.
+const WINDOWED_DIFF_METRICS: VirtualFileMetrics = {
+  hunkLineCount: 50,
+  lineHeight: 21,
+  hunkSeparatorHeight: 21,
+  diffHeaderHeight: 0,
+  spacing: 0,
+  paddingTop: 8,
+  paddingBottom: 8
+};
 
 type FileFocusViewProps = {
   repoPath?: string;
@@ -93,6 +105,7 @@ export function FileFocusView({
 }: FileFocusViewProps): ReactElement {
   const sectionRef = useRef<HTMLElement>(null);
   const queryClient = useQueryClient();
+  const workerPool = useContext(WorkerPoolContext);
   const [contextSelection, setContextSelection] = useState<CodexReviewSelection>();
   const [codexDialogSelection, setCodexDialogSelection] = useState<CodexReviewSelection>();
   const isWip = row?.node.kind === 'wip';
@@ -104,7 +117,7 @@ export function FileFocusView({
     isWip ? wipQuery.data : isCommitSelection ? commitSelectionQuery.data : commitQuery.data
   ) as GitRepositoryDetail | undefined;
   const detailError = isWip ? wipQuery.error : isCommitSelection ? commitSelectionQuery.error : commitQuery.error;
-  const isDetailLoading = isWip ? wipQuery.isLoading : isCommitSelection ? commitSelectionQuery.isLoading : commitQuery.isLoading;
+  const isDetailLoading = isWip ? wipQuery.isLoading : isCommitSelection ? commitSelectionQuery.isLoading : Boolean(row) && commitQuery.isPending;
   const files = detail?.files ?? [];
   const selectedFileDetail = findFile(files, selectedFile);
   const selectedWipScope = selectedFileDetail ? selectWipScope(selectedFileDetail, wipScopeByPath[selectedFileDetail.path]) : 'unstaged';
@@ -257,7 +270,7 @@ export function FileFocusView({
           <ContextMenuPrimitive.Root onOpenChange={(open) => !open && setContextSelection(undefined)}>
             <ContextMenuPrimitive.Trigger asChild>
               <div className="diff-shell diff-shell-main" onContextMenu={handleDiffContextMenu}>
-                {/* Match review's reliable syntax path instead of the worker pool's lazy language initialization. */}
+                {/* Short diffs are coloured before they appear. Longer ones get the worker pool back from renderDiffContent. */}
                 <WorkerPoolContext.Provider value={undefined}>
                   {renderDiffContent({
                     detail,
@@ -269,6 +282,7 @@ export function FileFocusView({
                     diffOptions,
                     diffQuery,
                     isSyntaxHighlighterReady,
+                    workerPool,
                     hunkStaging:
                       isWip && selectedFileDetail && isPatchStageableFile(selectedFileDetail)
                         ? {
@@ -344,6 +358,7 @@ type DiffContentInput = {
   diffOptions: FileDiffOptions<undefined>;
   diffQuery: ReturnType<typeof useFileDiff>;
   isSyntaxHighlighterReady: boolean;
+  workerPool: ContextType<typeof WorkerPoolContext>;
   hunkStaging?: HunkStagingConfig;
 };
 
@@ -357,6 +372,7 @@ function renderDiffContent({
   diffOptions,
   diffQuery,
   isSyntaxHighlighterReady,
+  workerPool,
   hunkStaging
 }: DiffContentInput): ReactElement {
   const diffErrorMessage = diffQuery.error instanceof Error ? diffQuery.error.message : undefined;
@@ -405,7 +421,8 @@ function renderDiffContent({
   }
 
   if (diffQuery.data?.patch) {
-    return (
+    const renderMode = patchRenderMode(diffQuery.data.patch);
+    const content = (
       <>
         {hunkStaging && !diffQuery.data.isBinary ? <HunkStagingPanel config={hunkStaging} /> : null}
         <PatchDiff
@@ -413,8 +430,15 @@ function renderDiffContent({
           className="gg-diff gg-diff-main"
           patch={diffQuery.data.patch}
           options={diffOptions}
+          metrics={renderMode === 'windowed' ? WINDOWED_DIFF_METRICS : undefined}
         />
       </>
+    );
+
+    return renderMode === 'direct' ? content : (
+      <WorkerPoolContext.Provider value={workerPool}>
+        {renderMode === 'windowed' ? <Virtualizer className="h-full overflow-auto">{content}</Virtualizer> : content}
+      </WorkerPoolContext.Provider>
     );
   }
 

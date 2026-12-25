@@ -292,11 +292,14 @@ function isSymbolWordExtension(left: readonly string[], right: readonly string[]
   return true;
 }
 
-const MAX_SYMBOL_WORD_CACHE = 8192;
-const symbolWordCache = new Map<string, readonly string[]>();
+type ReviewSymbolParts = { words: readonly string[]; key: string };
 
-function cachedReviewSymbolWords(value: string): readonly string[] {
-  const cached = symbolWordCache.get(value);
+// Grouping visits every symbol many times. A cache smaller than the review's symbols empties itself on each pass.
+const MAX_SYMBOL_PARTS_CACHE = 262_144;
+const symbolPartsCache = new Map<string, ReviewSymbolParts>();
+
+function reviewSymbolParts(value: string): ReviewSymbolParts {
+  const cached = symbolPartsCache.get(value);
   if (cached !== undefined) {
     return cached;
   }
@@ -306,15 +309,20 @@ function cachedReviewSymbolWords(value: string): readonly string[] {
     .split(/[^A-Za-z\d]+/)
     .filter(Boolean)
     .map((word) => word.toLowerCase());
-  if (symbolWordCache.size >= MAX_SYMBOL_WORD_CACHE) {
-    symbolWordCache.clear();
+  if (symbolPartsCache.size >= MAX_SYMBOL_PARTS_CACHE) {
+    symbolPartsCache.clear();
   }
-  symbolWordCache.set(value, words);
-  return words;
+  const parts = { words, key: words.join(':') };
+  symbolPartsCache.set(value, parts);
+  return parts;
+}
+
+function cachedReviewSymbolWords(value: string): readonly string[] {
+  return reviewSymbolParts(value).words;
 }
 
 export function normalizeReviewSymbol(value: string): string {
-  return cachedReviewSymbolWords(value).join(':');
+  return reviewSymbolParts(value).key;
 }
 
 export function reviewSymbolWords(value: string): string[] {

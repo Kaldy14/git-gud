@@ -1524,9 +1524,13 @@ export type GitHubPullRequestInbox = {
   pullRequests: GitHubPullRequestSummary[];
   // Open pull requests GitHub matched beyond the 50 fetched per search.
   omittedCount?: number;
-  suggestions: GitHubPullRequestSuggestion[];
-  suggestionsError?: string;
   loadedAt: string;
+};
+
+/** Loaded apart from the inbox: checking recently pushed branches takes many more requests. */
+export type GitHubPullRequestSuggestions = {
+  suggestions: GitHubPullRequestSuggestion[];
+  errorMessage?: string;
 };
 
 export type GitHubPullRequestFile = {
@@ -1615,6 +1619,8 @@ export type GitHubPullRequestDetail = GitHubPullRequestSummary & {
   createdAt?: string;
   body: string;
   bodyImageUrls?: Record<string, string>;
+  /** Images in the texts that only an authenticated read can show. They load after the detail. */
+  repositoryImageSources?: string[];
   headSha: string;
   baseSha: string;
   baseRefSha: string;

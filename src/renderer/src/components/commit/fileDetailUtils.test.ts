@@ -8,6 +8,7 @@ import {
   expandFileTreePathAncestors,
   fileChangeIconKind,
   fileTreeAncestorPaths,
+  flattenChangedFileTree,
   conflictedFolderPaths,
   findAdjacentFilePath,
   folderStagingActions,
@@ -344,5 +345,17 @@ describe('reflowCommitBody', () => {
 
     expect(reflowCommitBody(trailers)).toBe(trailers);
     expect(reflowCommitBody(intro)).toBe(intro);
+  });
+});
+
+describe('flattenChangedFileTree', () => {
+  it('lists open folders with their children in display order and skips closed ones', () => {
+    const file = (path: string) => ({ path, status: 'modified', staged: false, unstaged: true, conflicted: false }) as const;
+    const tree = buildChangedFileTree([file('b/c/deep.ts'), file('b/one.ts'), file('a/hidden.ts'), file('root.ts')]);
+    const rows = flattenChangedFileTree(tree, new Set(['b', 'b/c']));
+
+    expect(rows.map(({ node, depth }) => `${depth}:${node.path}`)).toEqual([
+      '0:a', '0:b', '1:b/c', '2:b/c/deep.ts', '1:b/one.ts', '0:root.ts'
+    ]);
   });
 });

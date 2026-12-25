@@ -27,8 +27,9 @@ import { createUndoEntryForCommit, getCurrentHead } from './operations';
 import { parseNameStatus, parseShortStat } from './parsers/details';
 import { loadStatus } from './repositoryOverview';
 import { gravatarUrlForEmail } from './gravatar';
-import { buildReviewPlan, type ReviewPatchInput } from './reviewPlan';
-import { attachReviewSyntax } from './reviewSyntaxAttachment';
+import { analyzeReviewPlan } from './reviewAnalysis';
+import type { ReviewPatchInput } from './reviewPlan';
+import { loadUntrackedPatches } from './untrackedPatches';
 
 type DetailTab = Pick<RepoTab, 'path' | 'assignedProfileId'>;
 
@@ -46,10 +47,9 @@ const WIP_QUERY_INVALIDATIONS: readonly GitQueryInvalidation[] = [
 
 export async function loadCommitDetail(tab: DetailTab, sha: string): Promise<GitCommitDetail> {
   const env = createProfileCommandEnv(tab.assignedProfileId);
-  const [metadata, files, stats] = await Promise.all([
-    loadCommitMetadata(tab.path, sha, env),
-    loadCommitFiles(tab.path, sha, env),
-    loadCommitStats(tab.path, sha, env)
+  const [{ metadata, stats }, files] = await Promise.all([
+    loadCommitSummary(tab.path, sha, env),
+    loadCommitFiles(tab.path, sha, env)
   ]);
 
   return {
@@ -233,13 +233,7 @@ export async function loadReviewPlan(tab: DetailTab, target: GitReviewTarget): P
         fileContext
       };
     });
-    const patches = await mapWithConcurrency(
-      limitReviewPatchPayload(loadedPatches),
-      6,
-      (input) => attachReviewSyntax(tab.path, input)
-    );
-
-    return buildReviewPlan(tab.path, canonicalTarget, patches);
+    return analyzeReviewPlan(tab.path, canonicalTarget, limitReviewPatchPayload(loadedPatches));
   }
 
   if (target.kind === 'branch') {
@@ -325,17 +319,11 @@ export async function loadReviewPlan(tab: DetailTab, target: GitReviewTarget): P
         fileContext
       };
     });
-    const patches = await mapWithConcurrency(
-      limitReviewPatchPayload(loadedPatches),
-      6,
-      (input) => attachReviewSyntax(tab.path, input)
-    );
-
     return {
-      ...buildReviewPlan(
+      ...await analyzeReviewPlan(
         tab.path,
         { kind: 'branch', name: target.name, sha: range.headSha },
-        patches
+        limitReviewPatchPayload(loadedPatches)
       ),
       baseSha: range.baseSha
     };
@@ -362,7 +350,11 @@ export async function loadReviewPlan(tab: DetailTab, target: GitReviewTarget): P
   const trackedUnstagedFiles = requests
     .filter((req) => !req.staged && req.file.status !== 'untracked')
     .map((req) => req.file);
-  const [stagedBinaryPaths, stagedBulkDiffs, unstagedBinaryPaths, unstagedBulkDiffs] = await Promise.all([
+  const untrackedPaths = requests
+    .filter((req) => !req.staged && req.file.status === 'untracked')
+    .map((req) => req.file.path);
+  for (const path of untrackedPaths) assertSafeRelativePath(path);
+  const [stagedBinaryPaths, stagedBulkDiffs, unstagedBinaryPaths, unstagedBulkDiffs, untrackedPatches] = await Promise.all([
     stagedFiles.length > 0
       ? loadBulkBinaryPaths(tab.path, ['diff', '--cached', '--numstat', '-z', '--find-renames', '--find-copies'], env)
       : Promise.resolve(undefined),
@@ -384,7 +376,11 @@ export async function loadReviewPlan(tab: DetailTab, target: GitReviewTarget): P
           trackedUnstagedFiles,
           env
         )
-      : Promise.resolve(undefined)
+      : Promise.resolve(undefined),
+    loadUntrackedPatches(tab.path, untrackedPaths, env, {
+      maxFileBytes: MAX_DIFF_OUTPUT_BYTES,
+      maxTotalBytes: MAX_REVIEW_PLAN_PATCH_BYTES
+    })
   ]);
 
   const diffs = await mapWithConcurrency(requests, 6, async ({ file, staged }): Promise<GitFileDiff> => {
@@ -408,6 +404,22 @@ export async function loadReviewPlan(tab: DetailTab, target: GitReviewTarget): P
           originalPath: file.originalPath,
           mode,
           patch: bulkPatch,
+          isBinary: false,
+          loadedAt: new Date().toISOString()
+        };
+      }
+    } else {
+      const untracked = untrackedPatches.get(file.path);
+      if (untracked && untracked.kind !== 'text') {
+        return createOmittedDiff(tab.path, file.path, file.originalPath, mode, untracked.kind);
+      }
+      if (untracked) {
+        return {
+          repoPath: tab.path,
+          path: file.path,
+          originalPath: file.originalPath,
+          mode,
+          patch: untracked.patch,
           isBinary: false,
           loadedAt: new Date().toISOString()
         };
@@ -449,7 +461,10 @@ export async function loadReviewPlan(tab: DetailTab, target: GitReviewTarget): P
   const worktreePathList = [...worktreePaths];
   const [gitObjects, worktreeTexts] = await Promise.all([
     loadGitObjectTextsBatch(tab.path, objectSpecs, env),
-    mapWithConcurrency(worktreePathList, 12, (filePath) => loadWorktreeText(tab.path, filePath))
+    mapWithConcurrency(worktreePathList, 12, async (filePath) => {
+      const untracked = untrackedPatches.get(filePath);
+      return untracked?.kind === 'text' ? untracked.contents : loadWorktreeText(tab.path, filePath);
+    })
   ]);
   const worktreeTextByPath = new Map<string, string | undefined>();
   for (let i = 0; i < worktreePathList.length; i += 1) {
@@ -482,13 +497,7 @@ export async function loadReviewPlan(tab: DetailTab, target: GitReviewTarget): P
       fileContext
     };
   });
-  const patches = await mapWithConcurrency(
-    limitReviewPatchPayload(loadedPatches),
-    6,
-    (input) => attachReviewSyntax(tab.path, input)
-  );
-
-  return buildReviewPlan(tab.path, target, patches);
+  return analyzeReviewPlan(tab.path, target, limitReviewPatchPayload(loadedPatches));
 }
 
 type CommitRange = {
@@ -999,16 +1008,25 @@ function parseCommitMetadataRecord(tokens: readonly string[], offset: number, re
   };
 }
 
-async function loadCommitMetadata(
+/** Metadata and line totals from one process: starting Git briefly blocks the main process. */
+async function loadCommitSummary(
   repoPath: string,
   sha: string,
   env: NodeJS.ProcessEnv | undefined
-): Promise<CommitMetadata> {
+): Promise<{ metadata: CommitMetadata; stats: GitCommitDetail['stats'] }> {
   const result = await gitExecutor.run(
-    ['show', '-s', '--date=iso-strict', COMMIT_METADATA_FORMAT, sha],
+    [
+      'show', '--date=iso-strict', `${COMMIT_METADATA_FORMAT}%x00`,
+      '--first-parent', '--diff-merges=first-parent', '--shortstat', sha
+    ],
     { cwd: repoPath, env }
   );
-  return parseCommitMetadataRecord(result.stdout.split('\0'), 0, sha);
+  const tokens = result.stdout.split('\0');
+
+  return {
+    metadata: parseCommitMetadataRecord(tokens, 0, sha),
+    stats: parseShortStat(tokens[COMMIT_METADATA_FIELD_COUNT] ?? '')
+  };
 }
 
 async function loadCommitMetadataBatch(

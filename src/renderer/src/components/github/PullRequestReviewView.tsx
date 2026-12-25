@@ -20,6 +20,7 @@ import {
   gitHubPullRequestInboxQueryKey,
   refreshGitHubPullRequestInboxAfterMerge,
   useGitHubPullRequestDetail,
+  useGitHubPullRequestImages,
   useGitHubPullRequestInbox,
   useGitHubPullRequestReviewPlan
 } from '@renderer/queries/github';
@@ -44,6 +45,7 @@ import {
   type PullRequestDetailTab
 } from './pullRequestDetailTab';
 import { PullRequestHeaderActions } from './PullRequestHeaderActions';
+import { withRepositoryImages } from './pullRequestImages';
 import {
   hasNewPullRequestActivity,
   heldRevisionNotice,
@@ -122,14 +124,15 @@ export function PullRequestReviewView(props: PullRequestReviewViewProps): ReactE
   const isRevisionHeld = Boolean(initialDetail && detailQuery.data && !isSameRevision(detailQuery.data, initialDetail));
   const reviewPlanQuery = useGitHubPullRequestReviewPlan(locator, initialDetail?.headSha, initialDetail?.baseSha);
   const inboxLoadedAt = inboxQuery.data?.loadedAt;
+  const imagesQuery = useGitHubPullRequestImages(locator, initialDetail?.repositoryImageSources);
   const detail = useMemo(
     () => initialDetail
       ? {
-          ...overlayLivePullRequest(initialDetail, { row: livePullRequest, loadedAt: inboxLoadedAt }),
+          ...overlayLivePullRequest(withRepositoryImages(initialDetail, imagesQuery.data), { row: livePullRequest, loadedAt: inboxLoadedAt }),
           reviewPlan: reviewPlanQuery.data ?? initialDetail.reviewPlan
         }
       : undefined,
-    [initialDetail, livePullRequest, inboxLoadedAt, reviewPlanQuery.data]
+    [initialDetail, imagesQuery.data, livePullRequest, inboxLoadedAt, reviewPlanQuery.data]
   );
   // Lives above the keyed content so a message survives the remount when a refresh brings a new head.
   const [notice, setNotice] = useState<PullRequestNotice>();

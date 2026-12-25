@@ -42,6 +42,7 @@ import {
   expandFileTreePathAncestors,
   fileTreeAncestorPaths,
   findFile,
+  flattenChangedFileTree,
   folderStagingActions,
   graphFileStatus,
   groupWipFiles,
@@ -50,11 +51,14 @@ import {
   type ChangedFileTreeNode,
   type FileStatusCounts,
   type FileViewMode,
+  type FlatChangedFileTreeRow,
   type FolderStagingActions,
   type WipFileGroups,
   type WipFilePlacement
 } from '@renderer/components/commit/fileDetailUtils';
 import { AuthorAvatar } from '@renderer/components/avatar/AuthorAvatar';
+import { WindowedRows } from '@renderer/components/ui/WindowedRows';
+import { WINDOWED_ROWS_THRESHOLD } from '@renderer/components/ui/windowedRowRange';
 import { FILE_STATUS_COLORS } from '@shared/graph';
 import type { CommitGraphRow, GitCommitPerson, GitFileChangeDetail, GitIdentity, GitIgnoreInput, GitRepositoryDetail, GitStashRefInput, GitStatusCode, RepoProfileState } from '@shared/types';
 import {
@@ -175,7 +179,8 @@ export function CommitDetailPanel({
   const detailQuery = isWip ? wipQuery : isCommitSelection ? commitSelectionQuery : commitQuery;
   const detail = detailQuery.data;
   const detailError = detailQuery.error;
-  const isDetailLoading = detailQuery.isLoading;
+  // A commit passed during key repeat is not loading yet, but its details are still on the way.
+  const isDetailLoading = detailQuery.isPending;
   const files = useMemo(() => detail?.files ?? [], [detail?.files]);
   const counts = useMemo(() => countByStatus(files), [files]);
 
@@ -1761,6 +1766,7 @@ function formatFileChangeLabel(count: number): string {
 
 const FILES_TOOLBAR_HEIGHT = 84;
 const FILE_ROW_HEIGHT = 36;
+const FOLDER_ROW_HEIGHT = 32;
 const MAX_RESERVED_FILES_HEIGHT = 300;
 
 type PathFileRowsProps = {
@@ -1800,14 +1806,11 @@ function PathFileRows({
   onRevealWipFile,
   onStashWipFile
 }: PathFileRowsProps): ReactElement {
-  function renderRow(
-    file: GitFileChangeDetail,
-    key: string,
-    placement?: WipFilePlacement
-  ): ReactElement {
+  const groups = useMemo(() => (isWip ? groupWipFiles(files) : undefined), [files, isWip]);
+
+  function renderRow(file: GitFileChangeDetail, placement?: WipFilePlacement): ReactElement {
     return (
       <FileRow
-        key={key}
         file={file}
         isWip={isWip}
         isSelected={selectedPath === file.path}
@@ -1827,20 +1830,38 @@ function PathFileRows({
     );
   }
 
-  if (!isWip) {
-    return <>{files.map((file) => renderRow(file, file.path))}</>;
+  function renderRows(rows: readonly GitFileChangeDetail[], placement?: WipFilePlacement): ReactElement {
+    return (
+      <WindowedRows
+        rows={rows}
+        rowKey={filePathKey}
+        rowHeight={fileRowHeight}
+        renderRow={(file) => renderRow(file, placement)}
+      />
+    );
+  }
+
+  if (!groups) {
+    return renderRows(files);
   }
 
   return (
     <WipFileGroupSections
-      groups={groupWipFiles(files)}
+      groups={groups}
       isMutating={isMutating}
       onStageAll={onStageAll}
       onUnstageAll={onUnstageAll}
-      renderGroup={(placement, groupFiles) =>
-        groupFiles.map((file) => renderRow(file, `${placement}:${file.path}`, placement))}
+      renderGroup={(placement, groupFiles) => renderRows(groupFiles, placement)}
     />
   );
+}
+
+function filePathKey(file: GitFileChangeDetail): string {
+  return file.path;
+}
+
+function fileRowHeight(): number {
+  return FILE_ROW_HEIGHT;
 }
 
 // Shared by the Path and Tree views so WIP group order, counts, collapse state and bulk guards stay in step.
@@ -2317,36 +2338,55 @@ export function ChangedFilesTree({
     setExpandedPaths((current) => ({ ...current, [scope]: toggleFileTreePath(current[scope], path) }));
   }
 
+  const flatRowsByScope = useMemo(
+    () => mapFileTreeScopes((scope) => flattenChangedFileTree(nodesByScope[scope], expandedPaths[scope])),
+    [expandedPaths, nodesByScope]
+  );
+
   function renderTree(scope: FileTreeScope, label: string): ReactElement {
     const placement = scope === 'all' ? undefined : scope;
+    const flatRows = flatRowsByScope[scope];
 
-    return (
-      <ul aria-label={label}>
-        {nodesByScope[scope].map((node) => (
-          <ChangedFileTreeRow
-            key={`${node.kind}:${node.path}`}
-            node={node}
-            depth={0}
-            expandedPaths={expandedPaths[scope]}
-            selectedPath={selectedPath}
-            isWip={isWip}
-            isMutating={isMutating}
-            placement={placement}
-            conflictedFolders={conflictedFolders}
-            onToggleDirectory={(path) => toggleDirectory(scope, path)}
-            onSelectPath={onSelectPath}
-            onStageFile={onStageFile}
-            onUnstageFile={onUnstageFile}
-            onDiscardWipFile={onDiscardWipFile}
-            onIgnoreWipFile={onIgnoreWipFile}
-            onInspectWipFile={onInspectWipFile}
-            onCopyWipFilePath={onCopyWipFilePath}
-            onOpenWipFile={onOpenWipFile}
-            onRevealWipFile={onRevealWipFile}
-            onStashWipFile={onStashWipFile}
-          />
-        ))}
-      </ul>
+    function renderNode(node: ChangedFileTreeNode, depth: number, isFlat: boolean): ReactElement {
+      return (
+        <ChangedFileTreeRow
+          key={treeNodeKey(node)}
+          node={node}
+          depth={depth}
+          isFlat={isFlat}
+          expandedPaths={expandedPaths[scope]}
+          selectedPath={selectedPath}
+          isWip={isWip}
+          isMutating={isMutating}
+          placement={placement}
+          conflictedFolders={conflictedFolders}
+          onToggleDirectory={(path) => toggleDirectory(scope, path)}
+          onSelectPath={onSelectPath}
+          onStageFile={onStageFile}
+          onUnstageFile={onUnstageFile}
+          onDiscardWipFile={onDiscardWipFile}
+          onIgnoreWipFile={onIgnoreWipFile}
+          onInspectWipFile={onInspectWipFile}
+          onCopyWipFilePath={onCopyWipFilePath}
+          onOpenWipFile={onOpenWipFile}
+          onRevealWipFile={onRevealWipFile}
+          onStashWipFile={onStashWipFile}
+        />
+      );
+    }
+
+    // A long tree is windowed, which needs its open folders as one flat run of rows.
+    return flatRows.length > WINDOWED_ROWS_THRESHOLD ? (
+      <div role="list" aria-label={label}>
+        <WindowedRows
+          rows={flatRows}
+          rowKey={flatTreeRowKey}
+          rowHeight={flatTreeRowHeight}
+          renderRow={({ node, depth }) => renderNode(node, depth, true)}
+        />
+      </div>
+    ) : (
+      <ul aria-label={label}>{nodesByScope[scope].map((node) => renderNode(node, 0, false))}</ul>
     );
   }
 
@@ -2378,9 +2418,22 @@ const WIP_TREE_LABELS: Record<WipFilePlacement, string> = {
   staged: 'Staged files'
 };
 
+function treeNodeKey(node: ChangedFileTreeNode): string {
+  return `${node.kind}:${node.path}`;
+}
+
+function flatTreeRowKey({ node }: FlatChangedFileTreeRow): string {
+  return treeNodeKey(node);
+}
+
+function flatTreeRowHeight({ node }: FlatChangedFileTreeRow): number {
+  return node.kind === 'file' ? FILE_ROW_HEIGHT : FOLDER_ROW_HEIGHT;
+}
+
 function ChangedFileTreeRow({
   node,
   depth,
+  isFlat = false,
   expandedPaths,
   selectedPath,
   isWip,
@@ -2401,6 +2454,8 @@ function ChangedFileTreeRow({
 }: {
   node: ChangedFileTreeNode;
   depth: number;
+  /** The caller renders the children as rows of their own. */
+  isFlat?: boolean;
   expandedPaths: ReadonlySet<string>;
   selectedPath?: string;
   isWip: boolean;
@@ -2466,7 +2521,7 @@ function ChangedFileTreeRow({
     );
 
     return (
-      <li>
+      <TreeItem isFlat={isFlat}>
         {isWip ? (
           <WipFileContextMenu
             file={node.file}
@@ -2485,7 +2540,7 @@ function ChangedFileTreeRow({
             {row}
           </WipFileContextMenu>
         ) : row}
-      </li>
+      </TreeItem>
     );
   }
 
@@ -2533,7 +2588,7 @@ function ChangedFileTreeRow({
   );
 
   return (
-    <li>
+    <TreeItem isFlat={isFlat}>
       {folderActions && (folderActions.canStage || folderActions.canUnstage || folderActions.hasConflicts) ? (
         <WipFolderContextMenu
           path={node.path}
@@ -2546,11 +2601,11 @@ function ChangedFileTreeRow({
           {folderRow}
         </WipFolderContextMenu>
       ) : folderRow}
-      {isExpanded ? (
+      {isExpanded && !isFlat ? (
         <ul>
           {node.children.map((child) => (
             <ChangedFileTreeRow
-              key={`${child.kind}:${child.path}`}
+              key={treeNodeKey(child)}
               node={child}
               depth={depth + 1}
               expandedPaths={expandedPaths}
@@ -2574,8 +2629,12 @@ function ChangedFileTreeRow({
           ))}
         </ul>
       ) : null}
-    </li>
+    </TreeItem>
   );
+}
+
+function TreeItem({ isFlat, children }: { isFlat: boolean; children: ReactNode }): ReactElement {
+  return isFlat ? <div role="listitem">{children}</div> : <li>{children}</li>;
 }
 
 function WipFolderContextMenu({

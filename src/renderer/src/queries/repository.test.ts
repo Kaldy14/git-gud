@@ -7,19 +7,20 @@ import type { CommitGraphMachines, CommitGraphPage, RepoChangedEvent } from '@sh
 import {
   cachedCommitGraphAvatarUrls,
   clearRepositoryQueries,
-  fetchCommitGraphPage,
   fetchCommitGraphContaining,
   fetchCommitGraphMachines,
+  fetchCommitGraphPage,
   invalidateMachineQueries,
   invalidateRepositoryQueries,
+  keepUnchangedLoad,
   placeholderGraphForRepository,
   prepareLinkedWorktreeGraphTransition,
   prepareRepositoryForProfileTransition,
   repositoryOverviewQueryKey,
   resolveCommitGraphLimit,
   scopesForRepositoryChange,
-  shouldRetryRepositoryQuery,
-  shouldPruneLowerGraphQueries
+  shouldPruneLowerGraphQueries,
+  shouldRetryRepositoryQuery
 } from './repository';
 
 function repoChange(overrides: Partial<RepoChangedEvent>): RepoChangedEvent {
@@ -651,3 +652,22 @@ function graphPage(repoPath: string, limit: number): CommitGraphPage {
     rows: []
   };
 }
+
+describe('keepUnchangedLoad', () => {
+  const cached = { loadedAt: '10:00', files: [{ path: 'a.ts' }, { path: 'b.ts' }] };
+
+  it('keeps the cached object when only the load time differs', () => {
+    expect(keepUnchangedLoad(cached, { loadedAt: '10:01', files: [{ path: 'a.ts' }, { path: 'b.ts' }] })).toBe(cached);
+  });
+
+  it('returns a new object for a real change and shares the unchanged parts', () => {
+    const next = keepUnchangedLoad(cached, { loadedAt: '10:01', files: [{ path: 'a.ts' }, { path: 'c.ts' }] }) as typeof cached;
+
+    expect(next).toEqual({ loadedAt: '10:01', files: [{ path: 'a.ts' }, { path: 'c.ts' }] });
+    expect(next.files[0]).toBe(cached.files[0]);
+  });
+
+  it('accepts a first load', () => {
+    expect(keepUnchangedLoad(undefined, cached)).toBe(cached);
+  });
+});

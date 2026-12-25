@@ -3,7 +3,7 @@ import { assertMachineFilePath } from './git/parsers/machine';
 import type { ArtifactCleanupInput, BranchCleanupInput, BranchCleanupOptions } from '@shared/maintenance';
 import { parseBugRequest } from '@shared/bugFinder';
 import type { PullRequestTourContext } from '@shared/pullRequestTour';
-import { MAX_GITHUB_TAG_RUN_BATCH } from '@shared/ipc';
+import { MAX_GITHUB_TAG_RUN_BATCH, MAX_PULL_REQUEST_IMAGES } from '@shared/ipc';
 import type {
   IpcChannelMap,
   IpcChannelName,
@@ -309,6 +309,8 @@ const validators = {
     readOnlyArg(args, 'github:pull-request-inbox', 'profileId', readNonEmptyString),
   'github:open-pull-requests': (args) =>
     readOnlyArg(args, 'github:open-pull-requests', 'input', readGitHubOpenPullRequestsInput),
+  'github:pull-request-suggestions': (args) =>
+    readOnlyArg(args, 'github:pull-request-suggestions', 'profileId', readNonEmptyString),
   'github:retry-pull-request-suggestions': (args) =>
     readOnlyArg(args, 'github:retry-pull-request-suggestions', 'profileId', readNonEmptyString),
   'github:pull-request-detail': (args) =>
@@ -327,6 +329,7 @@ const validators = {
       'input',
       readGitHubPullRequestReviewerUpdateInput
     ),
+  'github:pull-request-images': (args) => readGitHubPullRequestImagesArgs(args),
   'github:pull-request-review-plan': (args) =>
     readGitHubPullRequestReviewPlanArgs(args),
   'github:pull-request-conflicts': (args) =>
@@ -716,6 +719,20 @@ function readGitHubOpenPullRequestsInput(value: unknown): GitHubOpenPullRequests
     owner: readGitHubName(record.owner, 'owner'),
     repository: readGitHubName(record.repository, 'repository')
   };
+}
+
+function readGitHubPullRequestImagesArgs(args: readonly unknown[]): IpcChannelMap['github:pull-request-images']['args'] {
+  assertArgCount('github:pull-request-images', args, 2);
+  const sources = args[1];
+
+  if (!Array.isArray(sources) || sources.length > MAX_PULL_REQUEST_IMAGES) {
+    throw new Error(`Expected at most ${MAX_PULL_REQUEST_IMAGES} image sources.`);
+  }
+
+  return [
+    readGitHubPullRequestLocator(args[0]),
+    sources.map((source) => readNonEmptyLimitedString(source, 'image source', 4096))
+  ];
 }
 
 function readGitHubPullRequestLocatorList(value: unknown): GitHubPullRequestLocator[] {

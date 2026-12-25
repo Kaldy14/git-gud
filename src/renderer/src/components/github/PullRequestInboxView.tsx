@@ -20,6 +20,7 @@ import {
 import type {
   GitHubPullRequestCategory,
   GitHubPullRequestInbox,
+  GitHubPullRequestSuggestions,
   GitHubPullRequestSummary,
   GitProfile
 } from '@shared/types';
@@ -42,6 +43,7 @@ import {
 type PullRequestInboxViewProps = {
   profile?: GitProfile;
   inbox?: GitHubPullRequestInbox;
+  suggestions?: GitHubPullRequestSuggestions;
   isLoading: boolean;
   isRefreshing: boolean;
   errorMessage?: string;
@@ -71,6 +73,7 @@ const inboxViewMemory = new Map<string, InboxViewMemory>();
 export function PullRequestInboxView({
   profile,
   inbox,
+  suggestions,
   isLoading,
   isRefreshing,
   errorMessage,
@@ -214,7 +217,7 @@ export function PullRequestInboxView({
   }, [canBatchPrefetch, jobLocators, jobLocatorsKey, queryClient]);
 
   const jobQueriesEnabled = !canBatchPrefetch || batchReadyKey === jobLocatorsKey;
-  const visibleSuggestions = (inbox?.suggestions ?? []).filter(
+  const visibleSuggestions = (suggestions?.suggestions ?? []).filter(
     (suggestion) => !dismissedSuggestionIds.has(suggestion.id)
   );
 
@@ -397,10 +400,10 @@ export function PullRequestInboxView({
             </div>
           ) : null}
 
-          {inbox?.suggestionsError ? (
+          {suggestions?.errorMessage ? (
             <div className="pr-inline-warning" role="status">
               <AlertTriangle size={14} />
-              <span>{inbox.suggestionsError}</span>
+              <span>{suggestions.errorMessage}</span>
               <button className="btn-subtle btn-compact" type="button" aria-disabled={isRefreshing || undefined} onClick={() => {
                 if (isRefreshing || !profile) return;
                 void window.api.retryGitHubPullRequestSuggestions(profile.id).then(onRefresh);
