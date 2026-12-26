@@ -209,6 +209,24 @@ while ((my $read = sysread(STDIN, my $chunk, 8192)) > 0) {
     expect(fetchedHead()).toBe(remoteHead());
   });
 
+  it('leaves a branch alone that was checked out meanwhile, but updates the HEAD branch of a bare repository', async () => {
+    const bare = join(root, 'bare');
+    const worktree = join(root, 'bare worktree');
+    git(remote, 'branch', 'topic');
+    git(root, 'clone', '--bare', remote, bare);
+    git(bare, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/heads/*');
+    git(bare, 'worktree', 'add', '--detach', worktree);
+    const before = remoteHead();
+    git(remote, 'commit', '--allow-empty', '-m', 'Change');
+    git(remote, 'branch', '-f', 'topic', 'main');
+    await fetchRepositoryInBackground(tab(worktree), async (task) => {
+      git(worktree, 'checkout', 'topic');
+      await task();
+    });
+    expect(git(bare, 'rev-parse', 'topic')).toBe(before);
+    expect(git(bare, 'rev-parse', 'main')).toBe(remoteHead());
+  });
+
   it('does not let one impossible ref hold back the others', async () => {
     // Named like the hooks whose refusal must stand.
     git(remote, 'branch', 'blocked-hook');

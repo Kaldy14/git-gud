@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
-import { basename, delimiter, join, resolve } from 'node:path';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 
 import type { RepoTab } from '@shared/types';
 
@@ -72,7 +72,7 @@ async function fetchRemote(
     const { changes, rejectedRefs } = await downloadObjects(repoPath, remote, env, objectsPath, privatePath);
     if (changes.length > 0) {
       await updateRefs(async () => {
-        const pending = await withoutMovedRefs(repoPath, env, changes);
+        const pending = await loadPendingChanges(repoPath, env, objectsPath, changes);
         if (pending.length === 0) return;
         // Not before the lock is held: a cancelled wait would leave a pack that no ref
         // uses, and the next round would download it again.
@@ -136,19 +136,29 @@ function parseFetchedRefs(output: string): Download {
   return { changes: [...changes.values()], rejectedRefs };
 }
 
-/** Drops refs that a terminal or another worktree moved in the meantime. Its result stays. */
-async function withoutMovedRefs(
+/**
+ * Drops refs that a terminal or another worktree moved in the meantime; its result stays.
+ * Also drops branches checked out since the download, which only a refspec into
+ * `refs/heads` can reach: `update-ref` would move them without their working files.
+ */
+async function loadPendingChanges(
   repoPath: string,
   env: NodeJS.ProcessEnv,
+  objectsPath: string,
   changes: RefChange[]
 ): Promise<RefChange[]> {
-  const listed = await gitExecutor.run(['for-each-ref', '--format=%(objectname) %(refname)'],
+  // A bare repository counts itself as a checkout of its HEAD, but has no files to protect.
+  const barePath = await realpath(dirname(objectsPath));
+  const listed = await gitExecutor.run(['for-each-ref', '--format=%(objectname) %(refname) %(worktreepath)'],
     { cwd: repoPath, kind: 'fetch', env, cancellable: true, timeoutMs: REF_UPDATE_TIMEOUT_MS });
   const current = new Map(listed.stdout.split('\n').map((line) => {
-    const separator = line.indexOf(' ');
-    return [line.slice(separator + 1), line.slice(0, separator)];
+    const [, sha = '', ref = '', worktreePath = ''] = /^(\S+) ([^ ]+) (.*)$/.exec(line) ?? [];
+    return [ref, { sha, checkedOut: worktreePath !== '' && resolve(worktreePath) !== barePath }];
   }));
-  return changes.filter(({ ref, oldSha }) => (current.get(ref) ?? '') === (isZero(oldSha) ? '' : oldSha));
+  return changes.filter(({ ref, oldSha }) => {
+    const { sha, checkedOut } = current.get(ref) ?? { sha: '', checkedOut: false };
+    return !checkedOut && sha === (isZero(oldSha) ? '' : oldSha);
+  });
 }
 
 async function applyRefChanges(
