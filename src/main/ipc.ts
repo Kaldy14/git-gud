@@ -35,6 +35,8 @@ import { gitExecutor } from './git/exec';
 import { analyzeBranchCleanup, cleanupBranches, refreshMaintenanceRefs } from './git/maintenance';
 import { analyzeArtifactCleanup, cleanupArtifacts } from './git/artifactMaintenance';
 import { RepositoryAutoFetch } from './git/autoFetch';
+import { fetchRepositoryInBackground } from './git/backgroundFetch';
+import { GIT_COMMANDS } from './git/commands/registry';
 import { loadPullRequestConflictDetails } from './git/pullRequestConflicts';
 import { cloneRepository, initializeRepository } from './git/repositoryCreation';
 import {
@@ -259,28 +261,31 @@ export function registerIpcHandlers(
       };
       backgroundOperations.set(operationId, operation);
       try {
-        return await gitExecutor.withProgressContext(operationId, () =>
-          gitExecutor.transaction(tab.commonDir, async () => {
-            const env = createProfileCommandEnv(tab.assignedProfileId);
-            if ((await loadRemotes(tab.path, env)).length === 0) return 'skipped' as const;
-            emitOperationProgress(operation, 'queued');
-            const result = await repoWatchers.runDuringRefMutation(tab.commonDir, () =>
-              fetchRepository(tab, { background: true }));
-            recordRepositoryFetch(tab.commonDir, result.happenedAt);
-            for (const linkedTab of getWorkspace().tabs.filter((candidate) => candidate.commonDir === tab.commonDir)) {
-              const event: RepoChangedEvent = {
-                repoPath: linkedTab.path, reason: 'common-dir', reasons: ['common-dir'], paths: [],
-                happenedAt: result.happenedAt, lastFetchedAt: result.happenedAt,
-                invalidates: result.invalidates
-              };
-              for (const window of BrowserWindow.getAllWindows()) {
-                if (!window.isDestroyed()) window.webContents.send('repo:changed', event);
+        return await gitExecutor.withProgressContext(operationId, async () => {
+          const env = createProfileCommandEnv(tab.assignedProfileId);
+          if ((await loadRemotes(tab.path, env)).length === 0) return 'skipped' as const;
+          emitOperationProgress(operation, 'queued');
+          // Only the ref updates hold the common-directory lock and mute the watchers;
+          // a download may take long and changes nothing the views show.
+          await fetchRepositoryInBackground(tab, async (updateRefs) => {
+            await gitExecutor.transaction(tab.commonDir, async () => {
+              try {
+                await repoWatchers.runDuringRefMutation(tab.commonDir, updateRefs);
+              } finally {
+                // Sent per remote and even on failure: some refs may have moved while
+                // the watchers were muted.
+                sendAutoFetchChange(tab.commonDir, {
+                  happenedAt: new Date().toISOString(), invalidates: [...GIT_COMMANDS.fetch.invalidates]
+                });
               }
-            }
-            emitOperationProgress(operation, 'completed');
-            return 'succeeded' as const;
-          })
-        );
+            });
+          });
+          const fetchedAt = new Date().toISOString();
+          recordRepositoryFetch(tab.commonDir, fetchedAt);
+          sendAutoFetchChange(tab.commonDir, { happenedAt: fetchedAt, lastFetchedAt: fetchedAt, invalidates: [] });
+          emitOperationProgress(operation, 'completed');
+          return 'succeeded' as const;
+        });
       } catch (error) {
         emitOperationProgress(operation, operation.cancelRequested ? 'cancelled' : 'failed',
           operation.cancelRequested ? 'Auto-fetch cancelled.' : error instanceof Error ? error.message : 'Auto-fetch failed.');
@@ -1014,6 +1019,20 @@ function cancelRepositoryOperation(
     operationId,
     (ownedOperationId) => gitExecutor.cancelOperation(ownedOperationId)
   );
+}
+
+function sendAutoFetchChange(
+  commonDir: string,
+  change: Pick<RepoChangedEvent, 'happenedAt' | 'lastFetchedAt' | 'invalidates'>
+): void {
+  for (const linkedTab of getWorkspace().tabs.filter((candidate) => candidate.commonDir === commonDir)) {
+    const event: RepoChangedEvent = {
+      repoPath: linkedTab.path, reason: 'common-dir', reasons: ['common-dir'], paths: [], ...change
+    };
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send('repo:changed', event);
+    }
+  }
 }
 
 function emitOperationProgress(

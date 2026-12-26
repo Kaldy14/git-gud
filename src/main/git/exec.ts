@@ -17,9 +17,13 @@ export type GitCommandOptions = {
   maxStderrBytes?: number;
   timeoutMs?: number;
   deadlineAt?: number;
+  /** Stops a command that printed nothing for this long, however long it has run. */
+  idleTimeoutMs?: number;
   cancellable?: boolean;
   reportStdoutProgress?: boolean;
   includeStdoutBuffer?: boolean;
+  /** Runs synchronously after the start. The ID is also the process group, except on Windows. */
+  onSpawn?: (processId: number) => void;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
 };
@@ -65,6 +69,9 @@ type ActiveCommand = {
 type OperationContext = {
   operationId: string;
   cancelRequested: boolean;
+  /** Running `finishBeforeCancelling` tasks, and whether a cancellation waits for them. */
+  protectedTasks: number;
+  cancelDeferred: boolean;
   activeCommands: Set<ActiveCommand>;
 };
 
@@ -136,10 +143,17 @@ export class GitCommandTimeoutError extends Error {
   readonly timeoutMs?: number;
   readonly deadlineAt?: number;
 
-  constructor(args: string[], cwd: string, options: Pick<GitCommandOptions, 'timeoutMs' | 'deadlineAt'>) {
-    const detail = options.timeoutMs !== undefined
-      ? `timed out after ${Math.max(0, Math.floor(options.timeoutMs))}ms`
-      : 'exceeded its deadline';
+  constructor(
+    args: string[],
+    cwd: string,
+    options: Pick<GitCommandOptions, 'timeoutMs' | 'deadlineAt'>,
+    stalledAfterMs?: number
+  ) {
+    const detail = stalledAfterMs !== undefined
+      ? `made no progress for ${stalledAfterMs}ms`
+      : options.timeoutMs !== undefined
+        ? `timed out after ${Math.max(0, Math.floor(options.timeoutMs))}ms`
+        : 'exceeded its deadline';
     super(`Git command ${detail}.`);
     this.name = 'GitCommandTimeoutError';
     this.args = args;
@@ -277,6 +291,8 @@ export class GitExecutor {
     const context: OperationContext = {
       operationId,
       cancelRequested: false,
+      protectedTasks: 0,
+      cancelDeferred: false,
       activeCommands: new Set()
     };
     this.operationContexts.set(operationId, context);
@@ -296,6 +312,23 @@ export class GitExecutor {
     }
   }
 
+  /**
+   * Runs a short step that must not stop halfway. A cancellation that arrives meanwhile
+   * takes effect when the step ends, whether it succeeded or failed.
+   */
+  async finishBeforeCancelling<T>(task: () => Promise<T>): Promise<T> {
+    const context = this.progressContext.getStore();
+    if (!context) return task();
+    this.throwIfOperationCancelled(context);
+    context.protectedTasks += 1;
+    try {
+      return await task();
+    } finally {
+      context.protectedTasks -= 1;
+      if (context.protectedTasks === 0 && context.cancelDeferred) context.cancelRequested = true;
+    }
+  }
+
   terminateActiveProcesses(signal: NodeJS.Signals = 'SIGTERM'): void {
     for (const command of this.activeCommands) {
       this.signalCommand(command, signal);
@@ -307,6 +340,11 @@ export class GitExecutor {
 
     if (!context) {
       return false;
+    }
+
+    if (context.protectedTasks > 0) {
+      context.cancelDeferred = true;
+      return true;
     }
 
     const commands = [...context.activeCommands];
@@ -537,6 +575,7 @@ export class GitExecutor {
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe']
       });
+      if (child.pid !== undefined) options.onSpawn?.(child.pid);
       const activeCommand: ActiveCommand = {
         child,
         cancellable: options.cancellable ?? kind === 'read',
@@ -551,6 +590,7 @@ export class GitExecutor {
       let timeoutError: GitCommandTimeoutError | undefined;
       let spawnError: Error | undefined;
       let timeoutTimer: NodeJS.Timeout | undefined;
+      let idleTimer: NodeJS.Timeout | undefined;
       let progressTimer: NodeJS.Timeout | undefined;
 
       const flushProgress = (): void => {
@@ -609,18 +649,27 @@ export class GitExecutor {
         operationId
       });
 
+      const stopAfterTimeout = (stalledAfterMs?: number): void => {
+        timeoutError ??= new GitCommandTimeoutError(args, options.cwd, options, stalledAfterMs);
+        this.signalCommand(activeCommand, 'SIGTERM');
+        this.forceTerminateAfter([activeCommand], forceTerminationDelayMs);
+      };
+
       if (timeoutDeadlineAt !== undefined) {
-        timeoutTimer = setTimeout(() => {
-          timeoutError ??= new GitCommandTimeoutError(args, options.cwd, options);
-          this.signalCommand(activeCommand, 'SIGTERM');
-          this.forceTerminateAfter([activeCommand], forceTerminationDelayMs);
-        }, Math.max(0, timeoutDeadlineAt - Date.now()));
+        timeoutTimer = setTimeout(() => stopAfterTimeout(), Math.max(0, timeoutDeadlineAt - Date.now()));
         timeoutTimer.unref();
+      }
+
+      if (options.idleTimeoutMs !== undefined) {
+        // Any output below restarts this timer.
+        idleTimer = setTimeout(() => stopAfterTimeout(options.idleTimeoutMs), options.idleTimeoutMs);
+        idleTimer.unref();
       }
 
       const reportStdoutProgress = options.reportStdoutProgress ?? kind === 'mutation';
 
       child.stdout.on('data', (chunk: Buffer) => {
+        idleTimer?.refresh();
         stdoutBytes += chunk.byteLength;
 
         if (options.maxStdoutBytes !== undefined && stdoutBytes > options.maxStdoutBytes) {
@@ -644,6 +693,7 @@ export class GitExecutor {
         }
       });
       child.stderr.on('data', (chunk: Buffer) => {
+        idleTimer?.refresh();
         stderrTail.append(chunk);
         const wantsProgress = this.progressListeners.size > 0;
 
@@ -671,6 +721,7 @@ export class GitExecutor {
           clearTimeout(timeoutTimer);
           timeoutTimer = undefined;
         }
+        clearTimeout(idleTimer);
         flushProgress();
         this.activeCommands.delete(activeCommand);
         operationContext?.activeCommands.delete(activeCommand);
@@ -766,7 +817,7 @@ export class GitExecutor {
     return this.activeCommands.size === 0 && this.locks.size === 0 && this.operationContexts.size === 0;
   }
 
-  private throwIfCurrentOperationCancelled(): void {
+  throwIfCurrentOperationCancelled(): void {
     this.throwIfOperationCancelled(this.progressContext.getStore());
   }
 
@@ -1009,7 +1060,12 @@ function normalizeGitSpawnError(error: NodeJS.ErrnoException, cwd: string): Erro
 }
 
 function createGitErrorMessage(args: string[], result: GitCommandResult): string {
-  return result.stderr.trim() || `git ${args.join(' ')} failed with exit code ${result.exitCode}`;
+  // A carriage return means the text before it was a progress line that got overwritten.
+  // Split instead of one regex, which is quadratic on a long line sent by a remote.
+  const message = result.stderr.split(/\r?\n/)
+    .map((line) => line.slice(line.lastIndexOf('\r') + 1))
+    .join('\n').trim();
+  return message || `git ${args.join(' ')} failed with exit code ${result.exitCode}`;
 }
 
 // eslint-disable-next-line no-control-regex

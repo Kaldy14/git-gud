@@ -36,6 +36,7 @@ import {
 } from './operations';
 import { loadStatus } from './repositoryOverview';
 import { RepositoryAutoFetch } from './autoFetch';
+import { fetchRepositoryInBackground } from './backgroundFetch';
 
 describe('git operations', () => {
   it.runIf(process.platform !== 'win32')('keeps reads responsive during auto-fetch and releases Git before a foreground mutation', async () => {
@@ -57,7 +58,7 @@ describe('git operations', () => {
       const fetch = vi.fn(async (_tab: typeof tab, operationId: string) => {
         try {
           await gitExecutor.withProgressContext(operationId, () =>
-            gitExecutor.transaction(tab.commonDir, () => fetchRepository(tab, { background: true })));
+            fetchRepositoryInBackground(tab, (updateRefs) => gitExecutor.transaction(tab.commonDir, updateRefs)));
           return 'succeeded' as const;
         } finally {
           fetchFinished = true;
@@ -77,26 +78,6 @@ describe('git operations', () => {
       expect(fetch).toHaveBeenCalledOnce();
     } finally {
       scheduler?.stop();
-      await rm(rootPath, { recursive: true, force: true });
-    }
-  });
-
-  it.each(['remotes/origin', 'sync/origin'])('detects changed refs/%s, skips unchanged fetches, and preserves FETCH_HEAD', async (namespace) => {
-    const rootPath = await mkdtemp(join(tmpdir(), 'git-gud-background-fetch-'));
-    try {
-      const repoPath = await createBaseRepository(rootPath);
-      const remotePath = join(rootPath, 'remote.git');
-      await git(rootPath, ['clone', '--bare', repoPath, remotePath]);
-      await git(repoPath, ['remote', 'add', 'origin', remotePath]);
-      await git(repoPath, ['config', 'remote.origin.fetch', `+refs/heads/*:refs/${namespace}/*`]);
-      const tab = { path: repoPath, assignedProfileId: undefined };
-      const first = await fetchRepository(tab, { background: true });
-      expect(first.invalidates).toContain('graph');
-      await writeFile(join(repoPath, '.git', 'FETCH_HEAD'), 'manual fetch marker\n');
-      const second = await fetchRepository(tab, { background: true });
-      expect(second.invalidates).toEqual([]);
-      expect(await readFile(join(repoPath, '.git', 'FETCH_HEAD'), 'utf8')).toBe('manual fetch marker\n');
-    } finally {
       await rm(rootPath, { recursive: true, force: true });
     }
   });

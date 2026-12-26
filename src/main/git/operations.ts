@@ -54,22 +54,15 @@ const MAX_PARTIAL_STASH_FILES = 1_000;
 const COMMIT_WRITE_PATH_BATCH_SIZE = 50;
 const NETWORK_GIT_TIMEOUT_MS = 10 * 60 * 1000;
 
-export async function fetchRepository(tab: OperationTab, options: { background?: boolean } = {}): Promise<GitOperationResult> {
-  const background = options.background ?? false;
-  const env = {
-    ...createProfileCommandEnv(tab.assignedProfileId),
-    ...(background ? { GIT_TERMINAL_PROMPT: '0' } : {})
-  };
+export async function fetchRepository(tab: OperationTab): Promise<GitOperationResult> {
+  const env = createProfileCommandEnv(tab.assignedProfileId);
   const refsBefore = await fetchRefSnapshot(tab.path, env);
-  await gitExecutor.run([
-    'fetch', '--prune', '--all',
-    ...(background ? ['--no-auto-gc', '--no-write-fetch-head', '--no-write-commit-graph', '--no-recurse-submodules'] : [])
-  ], {
+  await gitExecutor.run(['fetch', '--prune', '--all'], {
     cwd: tab.path,
-    kind: background ? 'fetch' : 'mutation',
+    kind: 'mutation',
     env,
     cancellable: true,
-    timeoutMs: background ? 60_000 : NETWORK_GIT_TIMEOUT_MS
+    timeoutMs: NETWORK_GIT_TIMEOUT_MS
   });
   const result = await createOperationResult(tab, env, 'fetch', gitCommandLabel('fetch'));
   if (refsBefore === await fetchRefSnapshot(tab.path, env)) {
@@ -78,7 +71,7 @@ export async function fetchRepository(tab: OperationTab, options: { background?:
   return result;
 }
 
-async function fetchRefSnapshot(repoPath: string, env: NodeJS.ProcessEnv): Promise<string> {
+async function fetchRefSnapshot(repoPath: string, env: NodeJS.ProcessEnv | undefined): Promise<string> {
   const result = await gitExecutor.run(
     ['for-each-ref', '--format=%(refname)%00%(objectname)'],
     { cwd: repoPath, env }

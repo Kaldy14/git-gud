@@ -118,6 +118,14 @@
 - Publish whole-file comments with GitHub's `subject_type: file` API and omit line fields.
 - Only expose published-comment editing for comments authored by the active GitHub viewer. GitHub remains the authorization source of truth.
 
+## Background auto-fetch
+
+- Never run a plain background `git fetch`: killed halfway it leaves its whole partial pack behind and starts from zero next time. `fetchRepositoryInBackground` downloads into a private `objects/tmp_objdir-git-gud-<pid>-*` directory (always deleted). Then, holding the lock, it moves the objects in and the refs with `update-ref` to exactly the commits it downloaded, each guarded by its old value and skipped if a worktree checked it out meanwhile; only a ref conflict is retried one by one, never a hook's refusal. Never contact the remote again for that step: it may have moved on, which once left refs pointing at deleted objects and downloaded whole packs repeatedly. Objects stay private until the lock is held, so a cancelled wait leaves nothing, and once they move, `finishBeforeCancelling` completes the refs before a cancellation takes effect. Only this step may hold the common-directory transaction and mute the watchers.
+- Never delete `tmp_pack_*` or another program's `tmp_objdir-*`; another Git process may be writing it. The sweep removes our own directory only after the Git process group recorded in its `writer-pid` has exited, since Git outlives a killed app.
+- The download needs `fetch --porcelain` (Git 2.41). It keeps `fetch.unpackLimit=1`, because unpacking loose objects reports no progress and looks stalled, and leaves `origin/HEAD` to manual fetches, because Git moves it even in a dry run.
+- A download is stopped after 60 seconds of silence or 2 hours, not for being slow. After a fetch has run a minute, one other repository may fetch beside it.
+- One failing remote does not fail the round while another remote works, so a deleted fork cannot push a repository into backoff.
+
 ## Other machines (view-only)
 
 - Never run a command on another machine that can write: keep `GIT_OPTIONAL_LOCKS=0`, and only use status, for-each-ref, and diff reads over SSH. No stage, commit, checkout, or context-menu actions on machine rows.

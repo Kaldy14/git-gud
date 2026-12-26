@@ -395,6 +395,24 @@ describe('GitExecutor coordination', () => {
     await executor.waitForIdle();
   });
 
+  it.runIf(process.platform !== 'win32')('stops a silent command but lets one that keeps reporting outlive the idle limit', async () => {
+    const executor = new GitExecutor();
+    const run = (script: string) =>
+      executor.run(['-c', `alias.work=!${script}`, 'work'], { cwd: process.cwd(), idleTimeoutMs: 1_000 });
+
+    const startedAt = Date.now();
+    const [silent, reporting] = await Promise.allSettled([
+      run('sleep 10'),
+      run('for i in 1 2 3 4 5 6 7 8; do echo $i >&2; sleep 0.25; done')
+    ]);
+
+    expect(silent).toMatchObject({ status: 'rejected', reason: { message: 'Git command made no progress for 1000ms.' } });
+    expect(reporting.status).toBe('fulfilled');
+    expect(Date.now() - startedAt).toBeGreaterThan(1_500);
+    expect(Date.now() - startedAt).toBeLessThan(8_000);
+    await executor.waitForIdle();
+  });
+
   it('enforces an absolute deadline while a read waits for the repository lock', async () => {
     const executor = new GitExecutor();
     const cwd = process.cwd();
