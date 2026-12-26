@@ -31,7 +31,7 @@ import { loadCommitGraph, loadCommitGraphAvatarUrls, loadCommitGraphWorktrees } 
 import { generateCommitMessage } from './commitMessage';
 import { prepareInteractiveRebasePlan, rebaseOnto, runInteractiveRebase } from './git/commands/rebase';
 import { loadConflictFile, resolveConflictFile } from './git/conflicts';
-import { gitExecutor } from './git/exec';
+import { gitExecutor, GitOperationCancelledError } from './git/exec';
 import { analyzeBranchCleanup, cleanupBranches, refreshMaintenanceRefs } from './git/maintenance';
 import { analyzeArtifactCleanup, cleanupArtifacts } from './git/artifactMaintenance';
 import { RepositoryAutoFetch } from './git/autoFetch';
@@ -274,6 +274,9 @@ export function registerIpcHandlers(
             sendAutoFetchChange(tab.commonDir, {
               happenedAt: new Date().toISOString(), invalidates: [...GIT_COMMANDS.fetch.invalidates]
             });
+            // The ref step itself cannot be cancelled, and a waiting user action must not
+            // sit through the download of the next remote.
+            if (operation.cancelRequested) throw new GitOperationCancelledError(operationId);
           });
           const fetchedAt = new Date().toISOString();
           recordRepositoryFetch(tab.commonDir, fetchedAt);

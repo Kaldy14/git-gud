@@ -78,13 +78,16 @@ async function assertQuietBackgroundStatus(expectedStatus) {
 async function setIntervalMinutes(value) {
   await agent('find', 'role', 'button', 'click', '--name', 'Git profile menu', '--exact');
   // The accessible name of this row also contains its shortcut.
-  await evaluate(`(() => {
-    [...document.querySelectorAll('.menu-row')].find((row) => row.innerText.startsWith('Settings')).click();
-    return true;
-  })()`);
+  await waitFor(() => evaluate(`(() => {
+    const row = [...document.querySelectorAll('.menu-row')].find((row) => row.innerText.startsWith('Settings'));
+    row?.click();
+    return Boolean(row);
+  })()`));
   await waitFor(() => evaluate(`Boolean(document.querySelector('input[type="number"][max="60"]'))`));
   await agent('fill', 'input[type="number"][max="60"]', String(value));
   await agent('find', 'role', 'button', 'click', '--name', 'Save settings', '--exact');
+  // Shortcuts are ignored while the dialog is open.
+  await waitFor(() => evaluate(`!document.querySelector('input[type="number"][max="60"]')`));
 }
 
 const fixture = join(root, 'slow-fetch-repo');
@@ -277,8 +280,7 @@ try {
   // A round longer than the fetch interval must not starve later tabs. Keep
   // every remote below the 60 seconds of silence that count as a stalled fetch.
   const slowUploadPack = join(root, 'slow-upload-pack');
-  // A fetch with changes connects twice: to download and to update the refs.
-  await writeFile(slowUploadPack, '#!/bin/sh\nsleep 15\nexec git upload-pack "$@"\n', { mode: 0o755 });
+  await writeFile(slowUploadPack, '#!/bin/sh\nsleep 30\nexec git upload-pack "$@"\n', { mode: 0o755 });
   const repositories = Array.from({ length: 4 }, (_, index) => join(root, `background-repo-${index + 1}`));
   for (const path of repositories) {
     git(root, 'clone', remote, path);

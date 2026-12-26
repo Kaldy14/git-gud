@@ -121,6 +121,7 @@ while ((my $read = sysread(STDIN, my $chunk, 8192)) > 0) {
     await mkdir(join(abandoned, 'pack'), { recursive: true });
     await writeFile(join(abandoned, 'pack', 'tmp_pack_abcdef'), 'partial');
     await writeFile(join(abandoned, 'writer-pid'), exited);
+    if (process.platform === 'win32') await utimes(abandoned, 0, 0);
     await mkdir(join(objects, running));
     await writeFile(join(objects, running, 'writer-pid'), exited);
     await mkdir(join(objects, otherApplication));
@@ -213,8 +214,38 @@ while ((my $read = sysread(STDIN, my $chunk, 8192)) > 0) {
     await fetchRepositoryInBackground(tab(), async (task) => {
       git(clone, 'update-ref', 'refs/remotes/origin/blocked/child', 'HEAD');
       await task();
-    }).catch((error: unknown) => expect(String(error)).toContain('blocked'));
+    }).then(() => expect.unreachable(), (error: unknown) => expect(String(error)).toContain('blocked'));
     expect(fetchedHead()).toBe(remoteHead());
+  });
+
+  it('keeps nothing it downloaded when cancelled while waiting to update the refs', async () => {
+    await commitPackSizedChange();
+    const before = git(clone, 'count-objects', '-v');
+    await expect(gitExecutor.withProgressContext('cancelled-wait', () =>
+      fetchRepositoryInBackground(tab(), async (task) => {
+        gitExecutor.cancelOperation('cancelled-wait');
+        await task();
+      }))).rejects.toThrow('cancelled');
+    expect(git(clone, 'count-objects', '-v')).toBe(before);
+    expect(await temporaryFiles()).toEqual([]);
+  });
+
+  it.runIf(process.platform !== 'win32')('respects a hook that refuses the update', async () => {
+    git(remote, 'branch', 'side');
+    git(clone, 'fetch');
+    const before = git(clone, 'for-each-ref');
+    await writeFile(join(clone, '.git', 'hooks', 'reference-transaction'),
+      '#!/bin/sh\n[ "$1" != prepared ] || ! grep -q origin/side\n', { mode: 0o755 });
+    git(remote, 'commit', '--allow-empty', '-m', 'Change');
+    git(remote, 'branch', '-f', 'side', 'main');
+    await expect(fetchRepositoryInBackground(tab())).rejects.toThrow('hook');
+    expect(git(clone, 'for-each-ref')).toBe(before);
+  });
+
+  it('fetches a branch whose name contains a Unicode line separator', async () => {
+    git(remote, 'branch', 'line\u2028separator');
+    await fetchRepositoryInBackground(tab());
+    expect(git(clone, 'rev-parse', 'origin/line\u2028separator')).toBe(remoteHead());
   });
 
   it('leaves the remote HEAD alone, since Git would move it outside the lock', async () => {

@@ -5,7 +5,7 @@ import { basename, delimiter, join, resolve } from 'node:path';
 import type { RepoTab } from '@shared/types';
 
 import { createProfileCommandEnv } from '../profiles';
-import { GitCommandError, type GitCommandOptions, gitExecutor } from './exec';
+import { GitCommandError, type GitCommandOptions, gitExecutor, GitOperationCancelledError } from './exec';
 import { loadRemotes } from './repositoryOverview';
 
 type FetchTab = Pick<RepoTab, 'path' | 'assignedProfileId'>;
@@ -18,7 +18,7 @@ type Download = { changes: RefChange[]; rejectedRefs: string[] };
 const STALL_TIMEOUT_MS = 60_000;
 const DOWNLOAD_TIMEOUT_MS = 2 * 60 * 60_000;
 const REF_UPDATE_TIMEOUT_MS = 10 * 60_000;
-// For an application process ID that was reused. Never applies while Git still runs.
+// For an application process ID that was reused, and on Windows. Never applies while Git still runs.
 const ABANDONED_AFTER_MS = 24 * 60 * 60_000;
 
 // Git's own `gc` also removes `tmp_objdir-*` directories once they are two weeks old.
@@ -52,6 +52,7 @@ export async function fetchRepositoryInBackground(
       await fetchRemote(tab.path, remote, env, objectsPath, updateRefs);
       fetchedAny = true;
     } catch (error) {
+      if (error instanceof GitOperationCancelledError) throw error;
       firstError ??= error;
     }
     // A cancelled round must not count as done because an earlier remote worked.
@@ -68,58 +69,84 @@ async function fetchRemote(
   objectsPath: string,
   updateRefs: RefUpdateRunner
 ): Promise<void> {
-  const { changes, rejectedRefs } = await downloadObjects(repoPath, remote, env, objectsPath);
-  if (changes.length > 0) await updateRefs(() => applyRefChanges(repoPath, remote, env, changes));
-  if (rejectedRefs.length > 0) {
-    throw new Error(`Git refused to update ${rejectedRefs.join(', ')} from ${remote}, `
-      + 'because that would overwrite a local tag or a branch that is checked out or has diverged.');
-  }
+  await withPrivateDirectory(objectsPath, async (privatePath) => {
+    const { changes, rejectedRefs } = await downloadObjects(repoPath, remote, env, objectsPath, privatePath);
+    if (changes.length > 0) {
+      await updateRefs(async () => {
+        const pending = await withoutMovedRefs(repoPath, env, changes);
+        if (pending.length === 0) return;
+        // Not before the lock is held: a cancelled wait would leave a pack that no ref
+        // uses, and the next round would download it again.
+        await moveObjects(privatePath, objectsPath);
+        await applyRefChanges(repoPath, remote, env, pending);
+      });
+    }
+    if (rejectedRefs.length > 0) {
+      throw new Error(`Git refused to update ${rejectedRefs.join(', ')} from ${remote}, `
+        + 'because that would overwrite a local tag or a branch that is checked out or has diverged.');
+    }
+  });
 }
 
-/** Brings in all new objects and returns the ref changes Git would make with them. */
+/** Downloads all new objects and returns the ref changes Git would make with them. */
 async function downloadObjects(
   repoPath: string,
   remote: string,
   env: NodeJS.ProcessEnv,
-  objectsPath: string
+  objectsPath: string,
+  privatePath: string
 ): Promise<Download> {
-  return withPrivateDirectory(objectsPath, async (privatePath) => {
-    const result = await gitExecutor.run([
-      // Unpacking a small pack into loose files reports no progress, so a slow one
-      // would look stalled.
-      '-c', 'fetch.unpackLimit=1',
-      // Git moves the remote's HEAD even in a dry run, which would happen outside the lock.
-      '-c', `remote.${remote}.followRemoteHEAD=never`,
-      'fetch', '--dry-run', '--porcelain', '--prune', '--progress', '--no-auto-gc', '--no-write-fetch-head',
-      '--no-write-commit-graph', '--no-recurse-submodules', '--', remote
-    ], {
-      ...downloadOptions(repoPath, env, objectsPath, privatePath),
-      timeoutMs: DOWNLOAD_TIMEOUT_MS
-    }).catch((error: unknown) => {
-      if (error instanceof GitCommandError) {
-        // Rejected refs exit with 1; the others can still be updated.
-        if (error.exitCode === 1 && /^! /m.test(error.stdout)) return error;
-        if (error.exitCode === 129) throw new Error('Auto-fetch needs Git 2.41 or newer.', { cause: error });
-      }
-      throw error;
-    });
-    const download = parseFetchedRefs(result.stdout);
-    if (download.changes.length > 0) await moveObjects(privatePath, objectsPath);
-    return download;
+  const result = await gitExecutor.run([
+    // Unpacking a small pack into loose files reports no progress, so a slow one
+    // would look stalled.
+    '-c', 'fetch.unpackLimit=1',
+    // Git moves the remote's HEAD even in a dry run, which would happen outside the lock.
+    '-c', `remote.${remote}.followRemoteHEAD=never`,
+    'fetch', '--dry-run', '--porcelain', '--prune', '--progress', '--no-auto-gc', '--no-write-fetch-head',
+    '--no-write-commit-graph', '--no-recurse-submodules', '--', remote
+  ], {
+    ...downloadOptions(repoPath, env, objectsPath, privatePath),
+    timeoutMs: DOWNLOAD_TIMEOUT_MS
+  }).catch((error: unknown) => {
+    if (error instanceof GitCommandError) {
+      // Rejected refs exit with 1; the others can still be updated.
+      if (error.exitCode === 1 && /^! /m.test(error.stdout)) return error;
+      if (error.exitCode === 129) throw new Error('Auto-fetch needs Git 2.41 or newer.', { cause: error });
+    }
+    throw error;
   });
+  return parseFetchedRefs(result.stdout);
 }
 
-/** Parses `<flag> <old> <new> <ref>` lines. Git can list a followed tag twice. */
+/**
+ * Parses `<flag> <old> <new> <ref>` lines. Git can list a followed tag twice. A name that
+ * is not valid UTF-8 is left alone: decoded, it could name a different ref.
+ */
 function parseFetchedRefs(output: string): Download {
   const changes = new Map<string, RefChange>();
   const rejectedRefs: string[] = [];
   for (const line of output.split('\n')) {
-    const [, flag, oldSha, newSha, ref] = /^(.) ([0-9a-f]+) ([0-9a-f]+) (refs\/.+)$/.exec(line) ?? [];
-    if (!ref || flag === '=') continue;
+    const [, flag, oldSha, newSha, ref] = /^(.) ([0-9a-f]+) ([0-9a-f]+) (refs\/[^]+)$/.exec(line) ?? [];
+    if (!ref || flag === '=' || ref.includes('\uFFFD')) continue;
     if (flag === '!') rejectedRefs.push(ref);
     else changes.set(ref, { ref, oldSha, newSha });
   }
   return { changes: [...changes.values()], rejectedRefs };
+}
+
+/** Drops refs that a terminal or another worktree moved in the meantime. Its result stays. */
+async function withoutMovedRefs(
+  repoPath: string,
+  env: NodeJS.ProcessEnv,
+  changes: RefChange[]
+): Promise<RefChange[]> {
+  const listed = await gitExecutor.run(['for-each-ref', '--format=%(objectname) %(refname)'],
+    { cwd: repoPath, kind: 'fetch', env, cancellable: true, timeoutMs: REF_UPDATE_TIMEOUT_MS });
+  const current = new Map(listed.stdout.split('\n').map((line) => {
+    const separator = line.indexOf(' ');
+    return [line.slice(separator + 1), line.slice(0, separator)];
+  }));
+  return changes.filter(({ ref, oldSha }) => (current.get(ref) ?? '') === (isZero(oldSha) ? '' : oldSha));
 }
 
 async function applyRefChanges(
@@ -128,35 +155,41 @@ async function applyRefChanges(
   env: NodeJS.ProcessEnv,
   changes: RefChange[]
 ): Promise<void> {
-  const update = (batch: RefChange[]) => gitExecutor.run(
-    ['update-ref', '-m', `fetch ${remote}`, '--stdin', '-z'],
-    { cwd: repoPath, kind: 'fetch', env, input: batch.map(refCommand).join(''), cancellable: true, timeoutMs: REF_UPDATE_TIMEOUT_MS }
-  );
-  const listed = await gitExecutor.run(['for-each-ref', '--format=%(objectname) %(refname)'],
-    { cwd: repoPath, kind: 'fetch', env, cancellable: true, timeoutMs: REF_UPDATE_TIMEOUT_MS });
-  const current = new Map(listed.stdout.split('\n').map((line) => {
-    const separator = line.indexOf(' ');
-    return [line.slice(separator + 1), line.slice(0, separator)];
-  }));
-  // A terminal or another worktree may have fetched in the meantime. Its result stays.
-  const pending = changes.filter(({ ref, oldSha }) => (current.get(ref) ?? '') === (isZero(oldSha) ? '' : oldSha));
+  const update = (batch: RefChange[]) => gitExecutor.run(['update-ref', '-m', `fetch ${remote}`, '--stdin', '-z'], {
+    cwd: repoPath,
+    kind: 'fetch',
+    // Untranslated, for `isRefConflict`.
+    env: { ...env, LC_ALL: 'C' },
+    input: batch.map(refCommand).join(''),
+    // The objects are in place, so this short step finishes even when the round is cancelled.
+    cancellable: false,
+    timeoutMs: REF_UPDATE_TIMEOUT_MS
+  });
 
   // Deleted refs go first, because `origin/a` has to be gone before `origin/a/b` can exist.
-  for (const batch of [pending.filter(isDeletion), pending.filter((change) => !isDeletion(change))]) {
+  for (const batch of [changes.filter(isDeletion), changes.filter((change) => !isDeletion(change))]) {
     if (batch.length === 0) continue;
     try {
       await update(batch);
-    } catch {
+    } catch (error) {
       // The batch is all or nothing. One impossible ref, such as two names that differ
-      // only in case on macOS, must not hold back the others.
-      let firstError: unknown;
+      // only in case on macOS, must not hold back the others. Any other failure stands,
+      // above all a `reference-transaction` hook that refused the update.
+      if (batch.length === 1 || !isRefConflict(error)) throw error;
+      let firstConflict: unknown;
       for (const change of batch) {
-        gitExecutor.throwIfCurrentOperationCancelled();
-        await update([change]).catch((error: unknown) => { firstError ??= error; });
+        await update([change]).catch((reason: unknown) => {
+          if (!isRefConflict(reason)) throw reason;
+          firstConflict ??= reason;
+        });
       }
-      if (firstError) throw firstError;
+      if (firstConflict) throw firstConflict;
     }
   }
+}
+
+function isRefConflict(error: unknown): boolean {
+  return error instanceof GitCommandError && error.stderr.includes('cannot lock ref') && !/\bhook\b/.test(error.stderr);
 }
 
 // Each command names the value it replaces, so Git refuses it if the ref moved.
@@ -257,7 +290,9 @@ async function removeAbandonedDirectories(objectsPath: string): Promise<void> {
     // On macOS and Linux Git leads its own process group, which includes its helpers.
     if (!writer || isProcessAlive(process.platform === 'win32' ? writer : -writer)) continue;
     const owner = Number.parseInt(name.slice(PRIVATE_PREFIX.length), 10);
-    if (owner === process.pid || !isProcessAlive(owner) || await isOlderThan(path, ABANDONED_AFTER_MS)) {
+    // Windows has no process group to ask about, so a helper may still be writing there.
+    const abandoned = process.platform !== 'win32' && (owner === process.pid || !isProcessAlive(owner));
+    if (abandoned || await isOlderThan(path, ABANDONED_AFTER_MS)) {
       await removeDirectory(path);
     }
   }
