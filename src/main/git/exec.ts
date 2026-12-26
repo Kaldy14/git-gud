@@ -1031,7 +1031,10 @@ function normalizeGitSpawnError(error: NodeJS.ErrnoException, cwd: string): Erro
 
 function createGitErrorMessage(args: string[], result: GitCommandResult): string {
   // A carriage return means the text before it was a progress line that got overwritten.
-  const message = result.stderr.replace(/[^\r\n]*\r(?!\n)/g, '').trim();
+  // Split instead of one regex, which is quadratic on a long line sent by a remote.
+  const message = result.stderr.split(/\r?\n/)
+    .map((line) => line.slice(line.lastIndexOf('\r') + 1))
+    .join('\n').trim();
   return message || `git ${args.join(' ')} failed with exit code ${result.exitCode}`;
 }
 
