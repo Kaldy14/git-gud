@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { basename, delimiter, join, resolve } from 'node:path';
 
 import type { RepoTab } from '@shared/types';
@@ -9,17 +10,20 @@ import { loadRemotes } from './repositoryOverview';
 
 type FetchTab = Pick<RepoTab, 'path' | 'assignedProfileId'>;
 type RefUpdateRunner = (task: () => Promise<void>) => Promise<void>;
+type RefChange = { ref: string; oldSha: string; newSha: string };
+type Download = { changes: RefChange[]; rejectedRefs: string[] };
 
 // `--progress` makes a working transfer report at least every few seconds, so
 // silence means it hangs. The overall limit only stops one that merely trickles.
 const STALL_TIMEOUT_MS = 60_000;
 const DOWNLOAD_TIMEOUT_MS = 2 * 60 * 60_000;
 const REF_UPDATE_TIMEOUT_MS = 10 * 60_000;
-// Longer than any download can live, for a process ID that was reused.
+// For an application process ID that was reused. Never applies while Git still runs.
 const ABANDONED_AFTER_MS = 24 * 60 * 60_000;
 
 // Git's own `gc` also removes `tmp_objdir-*` directories once they are two weeks old.
 const PRIVATE_PREFIX = 'tmp_objdir-git-gud-';
+const WRITER_FILE = 'writer-pid';
 // Names, not paths: a linked worktree or symlink can spell the same directory differently.
 const privateDirectoriesInUse = new Set<string>();
 
@@ -29,8 +33,9 @@ const privateDirectoriesInUse = new Set<string>();
  * connection would cost its full size in disk space.
  *
  * Objects are therefore downloaded into a private directory that is always deleted,
- * and moved into the repository only when complete. The refs move in a second, short
- * fetch. Only that step runs inside `updateRefs`, so a long download holds no lock.
+ * and moved into the repository only when complete. The refs then move to exactly the
+ * commits that were downloaded, without contacting the remote again: it may have moved
+ * on by then. Only that step runs inside `updateRefs`, so a long download holds no lock.
  */
 export async function fetchRepositoryInBackground(
   tab: FetchTab,
@@ -49,6 +54,8 @@ export async function fetchRepositoryInBackground(
     } catch (error) {
       firstError ??= error;
     }
+    // A cancelled round must not count as done because an earlier remote worked.
+    gitExecutor.throwIfCurrentOperationCancelled();
   }
   // One deleted or unreachable remote must not push the working ones into backoff.
   if (!fetchedAny && firstError) throw firstError;
@@ -61,67 +68,113 @@ async function fetchRemote(
   objectsPath: string,
   updateRefs: RefUpdateRunner
 ): Promise<void> {
-  for (let attempt = 1; ; attempt += 1) {
-    if (!await downloadObjects(repoPath, remote, env, objectsPath)) return;
-    try {
-      await updateRefs(() => updateRefsWithoutDownload(repoPath, remote, env, objectsPath));
-      return;
-    } catch (error) {
-      // Exit code 1 means Git rejected single refs. Anything else is most likely a
-      // push that landed between the two steps, which a second round picks up.
-      if (attempt === 2 || !(error instanceof GitCommandError) || error.exitCode === 1) throw error;
-    }
+  const { changes, rejectedRefs } = await downloadObjects(repoPath, remote, env, objectsPath);
+  if (changes.length > 0) await updateRefs(() => applyRefChanges(repoPath, remote, env, changes));
+  if (rejectedRefs.length > 0) {
+    throw new Error(`Git refused to update ${rejectedRefs.join(', ')} from ${remote}, `
+      + 'because that would overwrite a local tag or a branch that is checked out or has diverged.');
   }
 }
 
-/** Returns whether the remote has ref changes to apply. */
+/** Brings in all new objects and returns the ref changes Git would make with them. */
 async function downloadObjects(
   repoPath: string,
   remote: string,
   env: NodeJS.ProcessEnv,
   objectsPath: string
-): Promise<boolean> {
+): Promise<Download> {
   return withPrivateDirectory(objectsPath, async (privatePath) => {
-    const result = await gitExecutor.run(['fetch', '--dry-run', ...fetchArguments(remote)], {
-      ...fetchOptions(repoPath, env, objectsPath, privatePath),
+    const result = await gitExecutor.run([
+      // Unpacking a small pack into loose files reports no progress, so a slow one
+      // would look stalled.
+      '-c', 'fetch.unpackLimit=1',
+      // Git moves the remote's HEAD even in a dry run, which would happen outside the lock.
+      '-c', `remote.${remote}.followRemoteHEAD=never`,
+      'fetch', '--dry-run', '--porcelain', '--prune', '--progress', '--no-auto-gc', '--no-write-fetch-head',
+      '--no-write-commit-graph', '--no-recurse-submodules', '--', remote
+    ], {
+      ...downloadOptions(repoPath, env, objectsPath, privatePath),
       timeoutMs: DOWNLOAD_TIMEOUT_MS
     }).catch((error: unknown) => {
-      // Rejected refs exit with 1. The real fetch then decides what it can still
-      // update, and reports the rejection.
-      if (error instanceof GitCommandError && error.exitCode === 1 && error.stderr.includes(' -> ')) return error;
+      if (error instanceof GitCommandError) {
+        // Rejected refs exit with 1; the others can still be updated.
+        if (error.exitCode === 1 && /^! /m.test(error.stdout)) return error;
+        if (error.exitCode === 129) throw new Error('Auto-fetch needs Git 2.41 or newer.', { cause: error });
+      }
       throw error;
     });
-    if (!result.stderr.includes(' -> ')) return false;
-    await moveObjects(privatePath, objectsPath);
-    return true;
+    const download = parseFetchedRefs(result.stdout);
+    if (download.changes.length > 0) await moveObjects(privatePath, objectsPath);
+    return download;
   });
 }
 
-async function updateRefsWithoutDownload(
+/** Parses `<flag> <old> <new> <ref>` lines. Git can list a followed tag twice. */
+function parseFetchedRefs(output: string): Download {
+  const changes = new Map<string, RefChange>();
+  const rejectedRefs: string[] = [];
+  for (const line of output.split('\n')) {
+    const [, flag, oldSha, newSha, ref] = /^(.) ([0-9a-f]+) ([0-9a-f]+) (refs\/.+)$/.exec(line) ?? [];
+    if (!ref || flag === '=') continue;
+    if (flag === '!') rejectedRefs.push(ref);
+    else changes.set(ref, { ref, oldSha, newSha });
+  }
+  return { changes: [...changes.values()], rejectedRefs };
+}
+
+async function applyRefChanges(
   repoPath: string,
   remote: string,
   env: NodeJS.ProcessEnv,
-  objectsPath: string
+  changes: RefChange[]
 ): Promise<void> {
-  await withPrivateDirectory(objectsPath, async (privatePath) => {
-    // With a file in place of the pack directory Git can use the objects it already
-    // has, but fails instead of downloading when the remote has moved on again.
-    await writeFile(join(privatePath, 'pack'), '');
-    await gitExecutor.run(['-c', 'fetch.unpackLimit=1', 'fetch', ...fetchArguments(remote)], {
-      ...fetchOptions(repoPath, env, objectsPath, privatePath),
-      timeoutMs: REF_UPDATE_TIMEOUT_MS
-    });
-  });
+  const update = (batch: RefChange[]) => gitExecutor.run(
+    ['update-ref', '-m', `fetch ${remote}`, '--stdin', '-z'],
+    { cwd: repoPath, kind: 'fetch', env, input: batch.map(refCommand).join(''), cancellable: true, timeoutMs: REF_UPDATE_TIMEOUT_MS }
+  );
+  const listed = await gitExecutor.run(['for-each-ref', '--format=%(objectname) %(refname)'],
+    { cwd: repoPath, kind: 'fetch', env, cancellable: true, timeoutMs: REF_UPDATE_TIMEOUT_MS });
+  const current = new Map(listed.stdout.split('\n').map((line) => {
+    const separator = line.indexOf(' ');
+    return [line.slice(separator + 1), line.slice(0, separator)];
+  }));
+  // A terminal or another worktree may have fetched in the meantime. Its result stays.
+  const pending = changes.filter(({ ref, oldSha }) => (current.get(ref) ?? '') === (isZero(oldSha) ? '' : oldSha));
+
+  // Deleted refs go first, because `origin/a` has to be gone before `origin/a/b` can exist.
+  for (const batch of [pending.filter(isDeletion), pending.filter((change) => !isDeletion(change))]) {
+    if (batch.length === 0) continue;
+    try {
+      await update(batch);
+    } catch {
+      // The batch is all or nothing. One impossible ref, such as two names that differ
+      // only in case on macOS, must not hold back the others.
+      let firstError: unknown;
+      for (const change of batch) {
+        gitExecutor.throwIfCurrentOperationCancelled();
+        await update([change]).catch((error: unknown) => { firstError ??= error; });
+      }
+      if (firstError) throw firstError;
+    }
+  }
 }
 
-function fetchArguments(remote: string): string[] {
-  return [
-    '--prune', '--progress', '--no-auto-gc', '--no-write-fetch-head',
-    '--no-write-commit-graph', '--no-recurse-submodules', '--', remote
-  ];
+// Each command names the value it replaces, so Git refuses it if the ref moved.
+function refCommand(change: RefChange): string {
+  return isDeletion(change)
+    ? `option no-deref\0delete ${change.ref}\0${change.oldSha}\0`
+    : `update ${change.ref}\0${change.newSha}\0${change.oldSha}\0`;
 }
 
-function fetchOptions(
+function isDeletion(change: RefChange): boolean {
+  return isZero(change.newSha);
+}
+
+function isZero(sha: string): boolean {
+  return /^0+$/.test(sha);
+}
+
+function downloadOptions(
   repoPath: string,
   env: NodeJS.ProcessEnv,
   objectsPath: string,
@@ -140,7 +193,16 @@ function fetchOptions(
       GIT_ALTERNATE_OBJECT_DIRECTORIES: alternates.join(delimiter)
     },
     cancellable: true,
-    idleTimeoutMs: STALL_TIMEOUT_MS
+    idleTimeoutMs: STALL_TIMEOUT_MS,
+    // Git outlives a killed Git Gud for a moment, and the sweep must wait for it.
+    // Written synchronously, so there is no gap in which that could go unrecorded.
+    onSpawn: (pid) => {
+      try {
+        writeFileSync(join(privatePath, WRITER_FILE), String(pid));
+      } catch {
+        // Without a record the sweep leaves the directory to `git gc`.
+      }
+    }
   };
 }
 
@@ -153,10 +215,14 @@ async function loadFetchableRemotes(repoPath: string, env: NodeJS.ProcessEnv): P
       { cwd: repoPath, env, allowedExitCodes: [0, 1] }
     )
   ]);
-  const skippedNames = new Set(skipped.stdout.split('\0')
-    .map((entry) => /^remote\.(.*)\.[^.]+\ntrue$/s.exec(entry)?.[1]));
+  // Both keys set the same switch and the last one wins.
+  const skippedNames = new Map<string, boolean>();
+  for (const entry of skipped.stdout.split('\0')) {
+    const [, name, value] = /^remote\.(.*)\.[^.]+\n(true|false)$/s.exec(entry) ?? [];
+    if (name) skippedNames.set(name, value === 'true');
+  }
   return remotes
-    .filter((remote) => remote.fetchUrl && !skippedNames.has(remote.name))
+    .filter((remote) => remote.fetchUrl && !skippedNames.get(remote.name))
     .map((remote) => remote.name);
 }
 
@@ -180,22 +246,26 @@ async function withPrivateDirectory<T>(objectsPath: string, task: (path: string)
 
 /**
  * Removes what a crashed or force-quit Git Gud left behind. Only directories carrying
- * our own name are considered: a `tmp_pack_*` may belong to any running Git process.
+ * our own name are considered, and only once the Git that wrote into them has exited:
+ * a `tmp_pack_*` may belong to any running Git process.
  */
 async function removeAbandonedDirectories(objectsPath: string): Promise<void> {
   for (const name of await readdir(objectsPath)) {
-    if (!name.startsWith(PRIVATE_PREFIX)) continue;
+    if (!name.startsWith(PRIVATE_PREFIX) || privateDirectoriesInUse.has(name)) continue;
     const path = join(objectsPath, name);
-    if (privateDirectoriesInUse.has(name)) continue;
-    const ownerPid = Number.parseInt(name.slice(PRIVATE_PREFIX.length), 10);
-    if (ownerPid === process.pid || !isProcessAlive(ownerPid) || await isOlderThan(path, ABANDONED_AFTER_MS)) {
+    const writer = Number(await readFile(join(path, WRITER_FILE), 'utf8').catch(() => ''));
+    // On macOS and Linux Git leads its own process group, which includes its helpers.
+    if (!writer || isProcessAlive(process.platform === 'win32' ? writer : -writer)) continue;
+    const owner = Number.parseInt(name.slice(PRIVATE_PREFIX.length), 10);
+    if (owner === process.pid || !isProcessAlive(owner) || await isOlderThan(path, ABANDONED_AFTER_MS)) {
       await removeDirectory(path);
     }
   }
 }
 
+/** A negative ID asks about a whole process group. */
 function isProcessAlive(pid: number): boolean {
-  if (!(pid > 0)) return false;
+  if (!pid) return false;
   try {
     process.kill(pid, 0);
     return true;

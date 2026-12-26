@@ -22,6 +22,8 @@ export type GitCommandOptions = {
   cancellable?: boolean;
   reportStdoutProgress?: boolean;
   includeStdoutBuffer?: boolean;
+  /** Runs synchronously after the start. The ID is also the process group, except on Windows. */
+  onSpawn?: (processId: number) => void;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
 };
@@ -546,6 +548,7 @@ export class GitExecutor {
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe']
       });
+      if (child.pid !== undefined) options.onSpawn?.(child.pid);
       const activeCommand: ActiveCommand = {
         child,
         cancellable: options.cancellable ?? kind === 'read',
@@ -787,7 +790,7 @@ export class GitExecutor {
     return this.activeCommands.size === 0 && this.locks.size === 0 && this.operationContexts.size === 0;
   }
 
-  private throwIfCurrentOperationCancelled(): void {
+  throwIfCurrentOperationCancelled(): void {
     this.throwIfOperationCancelled(this.progressContext.getStore());
   }
 

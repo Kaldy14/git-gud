@@ -1,8 +1,10 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,7 +18,7 @@ describe('background fetch', () => {
   let objects: string;
 
   beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), "git-gud-fetch-it's: "));
+    root = await mkdtemp(join(tmpdir(), `git-gud-fetch-it's${delimiter} `));
     remote = join(root, 'remote');
     clone = join(root, 'clone');
     objects = join(clone, '.git', 'objects');
@@ -118,10 +120,32 @@ while ((my $read = sysread(STDIN, my $chunk, 8192)) > 0) {
     const otherApplication = `tmp_objdir-other-${exited}-abcdef`;
     await mkdir(join(abandoned, 'pack'), { recursive: true });
     await writeFile(join(abandoned, 'pack', 'tmp_pack_abcdef'), 'partial');
+    await writeFile(join(abandoned, 'writer-pid'), exited);
     await mkdir(join(objects, running));
+    await writeFile(join(objects, running, 'writer-pid'), exited);
     await mkdir(join(objects, otherApplication));
     await fetchRepositoryInBackground(tab());
-    expect(await temporaryFiles()).toEqual([running, otherApplication]);
+    expect((await readdir(objects)).filter((name) => name.startsWith('tmp_')).sort())
+      .toEqual([running, otherApplication].sort());
+  });
+
+  it.runIf(process.platform !== 'win32')('waits for a Git process that outlived a killed Git Gud', async () => {
+    const exited = execFileSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).trim();
+    const orphaned = join(objects, `tmp_objdir-git-gud-${exited}-abcdef`);
+    const writer = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' });
+    const stopped = new Promise((done) => writer.once('exit', done));
+    try {
+      await mkdir(orphaned);
+      await writeFile(join(orphaned, 'writer-pid'), String(writer.pid));
+      await utimes(orphaned, 0, 0);
+      await fetchRepositoryInBackground(tab());
+      expect(await readdir(orphaned)).toEqual(['writer-pid']);
+    } finally {
+      writer.kill();
+    }
+    await stopped;
+    await fetchRepositoryInBackground(tab());
+    expect(await temporaryFiles()).toEqual([]);
   });
 
   it.each(['remotes/origin', 'sync/origin'])('updates refs/%s only when the remote changed and preserves FETCH_HEAD', async (namespace) => {
@@ -138,40 +162,108 @@ while ((my $read = sysread(STDIN, my $chunk, 8192)) > 0) {
     expect(await readFile(join(clone, '.git', 'FETCH_HEAD'), 'utf8')).toBe('manual fetch marker\n');
   });
 
-  it('downloads again when the remote moves before the refs are updated', async () => {
-    await commitPackSizedChange();
-    let updates = 0;
+  it('moves refs only to what it downloaded when the remote moves on meanwhile', async () => {
+    // Served as plain files, where Git downloads single objects rather than a pack.
+    const server = createServer((request, response) => {
+      readFile(join(remote, '.git', decodeURIComponent(request.url!.split('?')[0])))
+        .then((content) => response.end(content), () => response.writeHead(404).end());
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    try {
+      git(clone, 'remote', 'set-url', 'origin', `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+      const publish = (message: string) => {
+        git(remote, 'commit', '--allow-empty', '-m', message);
+        git(remote, 'update-server-info');
+        return remoteHead();
+      };
+      const downloaded = publish('Downloaded');
+      const updateRefs = vi.fn(async (task: () => Promise<void>) => {
+        publish('Pushed between the two steps');
+        await task();
+      });
+      await fetchRepositoryInBackground(tab(), updateRefs);
+      expect(updateRefs).toHaveBeenCalledOnce();
+      expect(fetchedHead()).toBe(downloaded);
+      git(clone, 'fsck', '--full');
+    } finally {
+      server.close();
+    }
+  });
+
+  it('prunes, replaces a branch by a folder of the same name, and keeps what another fetch changed', async () => {
+    git(remote, 'branch', 'topic');
+    git(remote, 'branch', 'taken');
+    git(clone, 'fetch');
+    git(remote, 'branch', '-D', 'topic');
+    git(remote, 'branch', 'topic/part');
+    git(remote, 'commit', '--allow-empty', '-m', 'Change');
+    git(remote, 'branch', '-f', 'taken', 'main');
     await fetchRepositoryInBackground(tab(), async (task) => {
-      updates += 1;
-      if (updates === 1) await commitPackSizedChange();
+      git(clone, 'update-ref', '-d', 'refs/remotes/origin/taken');
       await task();
     });
-    expect(updates).toBe(2);
+    expect(git(clone, 'for-each-ref', '--format=%(refname:lstrip=3)', 'refs/remotes/origin').split('\n'))
+      .toEqual(['HEAD', 'main', 'topic/part']);
     expect(fetchedHead()).toBe(remoteHead());
-    expect(await temporaryFiles()).toEqual([]);
+  });
+
+  it('does not let one impossible ref hold back the others', async () => {
+    git(remote, 'branch', 'blocked');
+    git(remote, 'commit', '--allow-empty', '-m', 'Change');
+    await fetchRepositoryInBackground(tab(), async (task) => {
+      git(clone, 'update-ref', 'refs/remotes/origin/blocked/child', 'HEAD');
+      await task();
+    }).catch((error: unknown) => expect(String(error)).toContain('blocked'));
+    expect(fetchedHead()).toBe(remoteHead());
+  });
+
+  it('leaves the remote HEAD alone, since Git would move it outside the lock', async () => {
+    git(clone, 'config', 'remote.origin.followRemoteHEAD', 'always');
+    git(remote, 'checkout', '-b', 'other');
+    await fetchRepositoryInBackground(tab());
+    expect(git(clone, 'symbolic-ref', 'refs/remotes/origin/HEAD')).toBe('refs/remotes/origin/main');
+  });
+
+  it('reports a cancellation even when an earlier remote was fetched', async () => {
+    git(clone, 'remote', 'add', 'second', remote);
+    git(remote, 'commit', '--allow-empty', '-m', 'Change');
+    let round: Promise<void> | undefined;
+    await expect(gitExecutor.withProgressContext('cancelled-round', () => {
+      round = fetchRepositoryInBackground(tab(), async (task) => {
+        await task();
+        gitExecutor.cancelOperation('cancelled-round');
+      });
+      return round;
+    })).rejects.toThrow('cancelled');
+    await expect(round).rejects.toThrow('cancelled');
   });
 
   it('keeps the working remotes current when another one is gone, and fails when all are', async () => {
     git(clone, 'remote', 'add', 'deleted', join(root, 'missing'));
     git(clone, 'remote', 'add', 'skipped', remote);
     git(clone, 'config', 'remote.skipped.skipFetchAll', 'true');
+    git(clone, 'remote', 'add', 'enabled', remote);
+    git(clone, 'config', 'remote.enabled.skipFetchAll', 'true');
+    git(clone, 'config', '--add', 'remote.enabled.skipFetchAll', 'false');
     git(remote, 'commit', '--allow-empty', '-m', 'Small change');
     await fetchRepositoryInBackground(tab());
     expect(fetchedHead()).toBe(remoteHead());
     expect(git(clone, 'for-each-ref', 'refs/remotes/skipped')).toBe('');
+    expect(git(clone, 'rev-parse', 'enabled/main')).toBe(remoteHead());
     git(clone, 'remote', 'remove', 'origin');
+    git(clone, 'remote', 'remove', 'enabled');
     await expect(fetchRepositoryInBackground(tab())).rejects.toThrow('missing');
   });
 
-  it('reports a tag that Git refuses to move, without progress noise', async () => {
+  it('reports a tag that Git refuses to move and still updates the branches', async () => {
     git(clone, 'tag', 'moved');
     git(clone, 'config', 'remote.origin.tagOpt', '--tags');
     git(remote, 'commit', '--allow-empty', '-m', 'Small change');
     git(remote, 'tag', 'moved');
     await commitPackSizedChange();
     const error = await fetchRepositoryInBackground(tab()).catch((reason: unknown) => reason);
-    expect(String(error)).toContain('would clobber existing tag');
-    expect(String(error)).not.toContain('Counting objects');
+    expect(String(error)).toContain('refused to update refs/tags/moved');
+    expect(fetchedHead()).toBe(remoteHead());
     expect(await temporaryFiles()).toEqual([]);
   });
 });
