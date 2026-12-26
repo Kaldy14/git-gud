@@ -109,17 +109,33 @@ describe('main-process automatic fetching', () => {
     scheduler.stop();
   });
 
-  it('keeps only one network fetch active across multiple repositories', async () => {
-    let finish: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => { finish = resolve; });
-    const { scheduler, fetch } = create(async () => { await gate; return 'succeeded'; });
-    scheduler.sync([repository, { ...repository, path: '/other', commonDir: '/other/.git' }], 1);
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(fetch).toHaveBeenCalledOnce();
-    finish?.();
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(fetch).toHaveBeenCalledTimes(2);
+  it('lets the other repositories continue one at a time beside a fetch that takes minutes', async () => {
+    const finish = new Map<string, () => void>();
+    const { scheduler, fetch, cancel } = create((tab) =>
+      new Promise((resolve) => { finish.set(tab.path, () => resolve('succeeded')); }));
+    const started = () => fetch.mock.calls.map(([tab]) => tab.path);
+    const [second, third] = ['/second', '/third'].map((path) => ({ ...repository, path, commonDir: `${path}/.git` }));
+    scheduler.sync([repository, second, third], 1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(started()).toEqual(['/repo']);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(started()).toEqual(['/repo', '/second']);
+    // Two at most, even when the second one turns out to be slow as well.
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(started()).toEqual(['/repo', '/second']);
+    finish.get('/second')?.();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(started()).toEqual(['/repo', '/second', '/third']);
+
+    // A user action stops the fetch of its own repository only.
+    cancel.mockImplementation((operationId: string) => {
+      finish.get(fetch.mock.calls.find(([, id]) => id === operationId)?.[0].path ?? '')?.();
+    });
+    await scheduler.runForeground(third.commonDir, async () => undefined);
+    expect(cancel.mock.calls).toEqual([[fetch.mock.calls[2][1]]]);
     scheduler.stop();
+    expect(cancel).toHaveBeenLastCalledWith(fetch.mock.calls[0][1]);
   });
 
   it('fetches every overdue repository before repeating earlier tabs when remote fetches are slow', async () => {

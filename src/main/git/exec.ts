@@ -17,6 +17,8 @@ export type GitCommandOptions = {
   maxStderrBytes?: number;
   timeoutMs?: number;
   deadlineAt?: number;
+  /** Stops a command that printed nothing for this long, however long it has run. */
+  idleTimeoutMs?: number;
   cancellable?: boolean;
   reportStdoutProgress?: boolean;
   includeStdoutBuffer?: boolean;
@@ -136,10 +138,17 @@ export class GitCommandTimeoutError extends Error {
   readonly timeoutMs?: number;
   readonly deadlineAt?: number;
 
-  constructor(args: string[], cwd: string, options: Pick<GitCommandOptions, 'timeoutMs' | 'deadlineAt'>) {
-    const detail = options.timeoutMs !== undefined
-      ? `timed out after ${Math.max(0, Math.floor(options.timeoutMs))}ms`
-      : 'exceeded its deadline';
+  constructor(
+    args: string[],
+    cwd: string,
+    options: Pick<GitCommandOptions, 'timeoutMs' | 'deadlineAt'>,
+    stalledAfterMs?: number
+  ) {
+    const detail = stalledAfterMs !== undefined
+      ? `made no progress for ${stalledAfterMs}ms`
+      : options.timeoutMs !== undefined
+        ? `timed out after ${Math.max(0, Math.floor(options.timeoutMs))}ms`
+        : 'exceeded its deadline';
     super(`Git command ${detail}.`);
     this.name = 'GitCommandTimeoutError';
     this.args = args;
@@ -551,6 +560,7 @@ export class GitExecutor {
       let timeoutError: GitCommandTimeoutError | undefined;
       let spawnError: Error | undefined;
       let timeoutTimer: NodeJS.Timeout | undefined;
+      let idleTimer: NodeJS.Timeout | undefined;
       let progressTimer: NodeJS.Timeout | undefined;
 
       const flushProgress = (): void => {
@@ -609,18 +619,27 @@ export class GitExecutor {
         operationId
       });
 
+      const stopAfterTimeout = (stalledAfterMs?: number): void => {
+        timeoutError ??= new GitCommandTimeoutError(args, options.cwd, options, stalledAfterMs);
+        this.signalCommand(activeCommand, 'SIGTERM');
+        this.forceTerminateAfter([activeCommand], forceTerminationDelayMs);
+      };
+
       if (timeoutDeadlineAt !== undefined) {
-        timeoutTimer = setTimeout(() => {
-          timeoutError ??= new GitCommandTimeoutError(args, options.cwd, options);
-          this.signalCommand(activeCommand, 'SIGTERM');
-          this.forceTerminateAfter([activeCommand], forceTerminationDelayMs);
-        }, Math.max(0, timeoutDeadlineAt - Date.now()));
+        timeoutTimer = setTimeout(() => stopAfterTimeout(), Math.max(0, timeoutDeadlineAt - Date.now()));
         timeoutTimer.unref();
+      }
+
+      if (options.idleTimeoutMs !== undefined) {
+        // Any output below restarts this timer.
+        idleTimer = setTimeout(() => stopAfterTimeout(options.idleTimeoutMs), options.idleTimeoutMs);
+        idleTimer.unref();
       }
 
       const reportStdoutProgress = options.reportStdoutProgress ?? kind === 'mutation';
 
       child.stdout.on('data', (chunk: Buffer) => {
+        idleTimer?.refresh();
         stdoutBytes += chunk.byteLength;
 
         if (options.maxStdoutBytes !== undefined && stdoutBytes > options.maxStdoutBytes) {
@@ -644,6 +663,7 @@ export class GitExecutor {
         }
       });
       child.stderr.on('data', (chunk: Buffer) => {
+        idleTimer?.refresh();
         stderrTail.append(chunk);
         const wantsProgress = this.progressListeners.size > 0;
 
@@ -671,6 +691,7 @@ export class GitExecutor {
           clearTimeout(timeoutTimer);
           timeoutTimer = undefined;
         }
+        clearTimeout(idleTimer);
         flushProgress();
         this.activeCommands.delete(activeCommand);
         operationContext?.activeCommands.delete(activeCommand);
@@ -1009,7 +1030,9 @@ function normalizeGitSpawnError(error: NodeJS.ErrnoException, cwd: string): Erro
 }
 
 function createGitErrorMessage(args: string[], result: GitCommandResult): string {
-  return result.stderr.trim() || `git ${args.join(' ')} failed with exit code ${result.exitCode}`;
+  // A carriage return means the text before it was a progress line that got overwritten.
+  const message = result.stderr.replace(/[^\r\n]*\r(?!\n)/g, '').trim();
+  return message || `git ${args.join(' ')} failed with exit code ${result.exitCode}`;
 }
 
 // eslint-disable-next-line no-control-regex

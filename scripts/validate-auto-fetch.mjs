@@ -77,9 +77,14 @@ async function assertQuietBackgroundStatus(expectedStatus) {
 
 async function setIntervalMinutes(value) {
   await agent('find', 'role', 'button', 'click', '--name', 'Git profile menu', '--exact');
-  await agent('find', 'role', 'button', 'click', '--name', 'Settings', '--exact');
+  // The accessible name of this row also contains its shortcut.
+  await evaluate(`(() => {
+    [...document.querySelectorAll('.menu-row')].find((row) => row.innerText.startsWith('Settings')).click();
+    return true;
+  })()`);
+  await waitFor(() => evaluate(`Boolean(document.querySelector('input[type="number"][max="60"]'))`));
   await agent('fill', 'input[type="number"][max="60"]', String(value));
-  await agent('find', 'role', 'button', 'click', '--name', 'Save Settings', '--exact');
+  await agent('find', 'role', 'button', 'click', '--name', 'Save settings', '--exact');
 }
 
 const fixture = join(root, 'slow-fetch-repo');
@@ -189,7 +194,7 @@ try {
     if (!button || button.disabled) throw new Error('Stage button unavailable during auto-fetch.');
     const start = performance.now();
     button.click();
-    while (!document.body.innerText.includes('Staged Files (1)')) {
+    while (!document.body.innerText.includes('Staged files (1)')) {
       if (performance.now() - start > 2000) throw new Error('Staging waited for the slow fetch.');
       await new Promise((resolveDelay) => setTimeout(resolveDelay, 10));
     }
@@ -270,9 +275,10 @@ try {
   report.checks.push({ name: 'Automatic progress, success, and failure stay in footer; manual fetch still gets a card', pass: true });
 
   // A round longer than the fetch interval must not starve later tabs. Keep
-  // every remote below the real 60-second background-fetch command timeout.
+  // every remote below the 60 seconds of silence that count as a stalled fetch.
   const slowUploadPack = join(root, 'slow-upload-pack');
-  await writeFile(slowUploadPack, '#!/bin/sh\nsleep 30\nexec git upload-pack "$@"\n', { mode: 0o755 });
+  // A fetch with changes connects twice: to download and to update the refs.
+  await writeFile(slowUploadPack, '#!/bin/sh\nsleep 15\nexec git upload-pack "$@"\n', { mode: 0o755 });
   const repositories = Array.from({ length: 4 }, (_, index) => join(root, `background-repo-${index + 1}`));
   for (const path of repositories) {
     git(root, 'clone', remote, path);

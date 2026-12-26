@@ -14,6 +14,7 @@ type AutoFetchDependencies = {
 type FetchAttempt = { completedAt: number; failures: number };
 type ActiveFetch = {
   commonDir: string;
+  startedAt: number;
   repoPath: string;
   assignedProfileId?: string;
   operationId: string;
@@ -21,15 +22,20 @@ type ActiveFetch = {
   done: Promise<void>;
 };
 
+// A repository that is far behind may download for many minutes. Once a fetch has
+// run this long, one more may run beside it so the other repositories stay current.
+const LONG_FETCH_MS = 60_000;
+const MAX_ACTIVE_FETCHES = 2;
+
 // Main-process timers keep running when the renderer is hidden or on a dashboard.
-// One fetch at a time bounds background work across repositories and worktrees.
+// Normally one fetch runs at a time, across all repositories and worktrees.
 export class RepositoryAutoFetch {
   private repositories = new Map<string, FetchRepository>();
   private readonly attempts = new Map<string, FetchAttempt>();
   private readonly foreground = new Map<string, number>();
   private intervalMs = 0;
   private timer?: NodeJS.Timeout;
-  private current?: ActiveFetch;
+  private readonly active = new Map<string, ActiveFetch>();
   private stopped = false;
 
   constructor(private readonly dependencies: AutoFetchDependencies) {}
@@ -45,11 +51,12 @@ export class RepositoryAutoFetch {
     for (const commonDir of this.attempts.keys()) {
       if (!this.repositories.has(commonDir)) this.attempts.delete(commonDir);
     }
-    const current = this.current;
-    if (current && (this.intervalMs === 0 || !repositories.some(
-      (repository) => repository.path === current.repoPath && repository.assignedProfileId === current.assignedProfileId
-    ))) {
-      this.cancelCurrent();
+    for (const fetch of this.active.values()) {
+      if (this.intervalMs === 0 || !repositories.some(
+        (repository) => repository.path === fetch.repoPath && repository.assignedProfileId === fetch.assignedProfileId
+      )) {
+        this.cancel(fetch);
+      }
     }
     this.arm();
   }
@@ -57,9 +64,9 @@ export class RepositoryAutoFetch {
   async runForeground<T>(commonDir: string, task: () => Promise<T>): Promise<T> {
     this.foreground.set(commonDir, (this.foreground.get(commonDir) ?? 0) + 1);
     try {
-      const fetch = this.current;
-      if (fetch?.commonDir === commonDir) {
-        this.cancelCurrent();
+      const fetch = this.active.get(commonDir);
+      if (fetch) {
+        this.cancel(fetch);
         // Wait for Git to exit and release its locks before changing the repository.
         await fetch.done;
       }
@@ -75,14 +82,23 @@ export class RepositoryAutoFetch {
   stop(): void {
     this.stopped = true;
     this.clearTimer();
-    this.cancelCurrent();
+    for (const fetch of this.active.values()) this.cancel(fetch);
   }
 
-  private cancelCurrent(): void {
-    if (this.current && !this.current.cancelled) {
-      this.current.cancelled = true;
-      this.dependencies.cancel(this.current.operationId);
-    }
+  private cancel(fetch: ActiveFetch): void {
+    if (fetch.cancelled) return;
+    fetch.cancelled = true;
+    this.dependencies.cancel(fetch.operationId);
+  }
+
+  /** When another fetch may start: now, once the running one counts as long, or never. */
+  private nextSlotAt(): number {
+    if (this.active.size >= MAX_ACTIVE_FETCHES) return Number.POSITIVE_INFINITY;
+    return Math.max(0, ...[...this.active.values()].map((fetch) => fetch.startedAt + LONG_FETCH_MS));
+  }
+
+  private canFetch(commonDir: string): boolean {
+    return !this.foreground.has(commonDir) && !this.active.has(commonDir);
   }
 
   private dueAt(commonDir: string): number {
@@ -104,13 +120,14 @@ export class RepositoryAutoFetch {
 
   private arm(): void {
     this.clearTimer();
-    if (this.stopped || this.intervalMs === 0 || this.current) return;
+    if (this.stopped || this.intervalMs === 0) return;
     let nextDueAt = Number.POSITIVE_INFINITY;
     for (const commonDir of this.repositories.keys()) {
-      if (!this.foreground.has(commonDir)) {
+      if (this.canFetch(commonDir)) {
         nextDueAt = Math.min(nextDueAt, this.dueAt(commonDir));
       }
     }
+    nextDueAt = Math.max(nextDueAt, this.nextSlotAt());
     if (!Number.isFinite(nextDueAt)) return;
     // Recheck distant timestamps without overflowing Node's timer range.
     const delay = Math.min(60 * 60_000, Math.max(1000, nextDueAt - Date.now()));
@@ -120,14 +137,18 @@ export class RepositoryAutoFetch {
 
   private tick(): void {
     this.timer = undefined;
-    if (this.stopped || this.intervalMs === 0 || this.current) return;
+    if (this.stopped || this.intervalMs === 0) return;
+    if (this.nextSlotAt() > Date.now()) {
+      this.arm();
+      return;
+    }
     // Serve the most overdue repository, not the first due tab. Otherwise a
     // slow round can make earlier tabs due again and starve the later ones.
     let repository: FetchRepository | undefined;
     let earliestDueAt = Number.POSITIVE_INFINITY;
     const now = Date.now();
     for (const candidate of this.repositories.values()) {
-      if (this.foreground.has(candidate.commonDir)) continue;
+      if (!this.canFetch(candidate.commonDir)) continue;
       const dueAt = this.dueAt(candidate.commonDir);
       if (dueAt <= now && dueAt < earliestDueAt) {
         repository = candidate;
@@ -140,13 +161,14 @@ export class RepositoryAutoFetch {
     }
     const fetch: ActiveFetch = {
       commonDir: repository.commonDir,
+      startedAt: Date.now(),
       repoPath: repository.path,
       assignedProfileId: repository.assignedProfileId,
       operationId: randomUUID(),
       cancelled: false,
       done: Promise.resolve()
     };
-    this.current = fetch;
+    this.active.set(fetch.commonDir, fetch);
     // Install the active fetch before invoking dependencies, so an arriving user
     // action can cancel even a fetch still waiting for a Git transaction.
     fetch.done = Promise.resolve().then(async () => {
@@ -162,9 +184,10 @@ export class RepositoryAutoFetch {
             failures: failed ? (this.attempts.get(repository.commonDir)?.failures ?? 0) + 1 : 0
           });
         }
-        this.current = undefined;
+        this.active.delete(fetch.commonDir);
         this.arm();
       }
     });
+    this.arm();
   }
 }

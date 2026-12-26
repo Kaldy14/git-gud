@@ -118,6 +118,13 @@
 - Publish whole-file comments with GitHub's `subject_type: file` API and omit line fields.
 - Only expose published-comment editing for comments authored by the active GitHub viewer. GitHub remains the authorization source of truth.
 
+## Background auto-fetch
+
+- Never run a plain background `git fetch`: killed halfway it leaves its whole partial pack behind and starts from zero next time. `fetchRepositoryInBackground` downloads into a private `objects/tmp_objdir-git-gud-<pid>-*` directory (always deleted), moves finished objects in, then updates refs in a second fetch that cannot download. Only that second step may hold the common-directory transaction and mute the watchers.
+- Never delete `tmp_pack_*` or another program's `tmp_objdir-*`; another Git process may be writing it.
+- A download is stopped after 60 seconds of silence or 2 hours, not for being slow. After a fetch has run a minute, one other repository may fetch beside it.
+- One failing remote does not fail the round while another remote works, so a deleted fork cannot push a repository into backoff.
+
 ## Other machines (view-only)
 
 - Never run a command on another machine that can write: keep `GIT_OPTIONAL_LOCKS=0`, and only use status, for-each-ref, and diff reads over SSH. No stage, commit, checkout, or context-menu actions on machine rows.
