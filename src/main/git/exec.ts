@@ -69,6 +69,9 @@ type ActiveCommand = {
 type OperationContext = {
   operationId: string;
   cancelRequested: boolean;
+  /** Running `finishBeforeCancelling` tasks, and whether a cancellation waits for them. */
+  protectedTasks: number;
+  cancelDeferred: boolean;
   activeCommands: Set<ActiveCommand>;
 };
 
@@ -288,6 +291,8 @@ export class GitExecutor {
     const context: OperationContext = {
       operationId,
       cancelRequested: false,
+      protectedTasks: 0,
+      cancelDeferred: false,
       activeCommands: new Set()
     };
     this.operationContexts.set(operationId, context);
@@ -307,6 +312,23 @@ export class GitExecutor {
     }
   }
 
+  /**
+   * Runs a short step that must not stop halfway. A cancellation that arrives meanwhile
+   * takes effect when the step ends, whether it succeeded or failed.
+   */
+  async finishBeforeCancelling<T>(task: () => Promise<T>): Promise<T> {
+    const context = this.progressContext.getStore();
+    if (!context) return task();
+    this.throwIfOperationCancelled(context);
+    context.protectedTasks += 1;
+    try {
+      return await task();
+    } finally {
+      context.protectedTasks -= 1;
+      if (context.protectedTasks === 0 && context.cancelDeferred) context.cancelRequested = true;
+    }
+  }
+
   terminateActiveProcesses(signal: NodeJS.Signals = 'SIGTERM'): void {
     for (const command of this.activeCommands) {
       this.signalCommand(command, signal);
@@ -318,6 +340,11 @@ export class GitExecutor {
 
     if (!context) {
       return false;
+    }
+
+    if (context.protectedTasks > 0) {
+      context.cancelDeferred = true;
+      return true;
     }
 
     const commands = [...context.activeCommands];

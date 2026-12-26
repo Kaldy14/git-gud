@@ -5,7 +5,7 @@ import { basename, delimiter, join, resolve } from 'node:path';
 import type { RepoTab } from '@shared/types';
 
 import { createProfileCommandEnv } from '../profiles';
-import { GitCommandError, type GitCommandOptions, gitExecutor, GitOperationCancelledError } from './exec';
+import { GitCommandError, type GitCommandOptions, gitExecutor } from './exec';
 import { loadRemotes } from './repositoryOverview';
 
 type FetchTab = Pick<RepoTab, 'path' | 'assignedProfileId'>;
@@ -52,7 +52,6 @@ export async function fetchRepositoryInBackground(
       await fetchRemote(tab.path, remote, env, objectsPath, updateRefs);
       fetchedAny = true;
     } catch (error) {
-      if (error instanceof GitOperationCancelledError) throw error;
       firstError ??= error;
     }
     // A cancelled round must not count as done because an earlier remote worked.
@@ -77,8 +76,11 @@ async function fetchRemote(
         if (pending.length === 0) return;
         // Not before the lock is held: a cancelled wait would leave a pack that no ref
         // uses, and the next round would download it again.
-        await moveObjects(privatePath, objectsPath);
-        await applyRefChanges(repoPath, remote, env, pending);
+        // For the same reason both steps finish once started.
+        await gitExecutor.finishBeforeCancelling(async () => {
+          await moveObjects(privatePath, objectsPath);
+          await applyRefChanges(repoPath, remote, env, pending);
+        });
       });
     }
     if (rejectedRefs.length > 0) {
@@ -161,8 +163,6 @@ async function applyRefChanges(
     // Untranslated, for `isRefConflict`.
     env: { ...env, LC_ALL: 'C' },
     input: batch.map(refCommand).join(''),
-    // The objects are in place, so this short step finishes even when the round is cancelled.
-    cancellable: false,
     timeoutMs: REF_UPDATE_TIMEOUT_MS
   });
 
@@ -189,7 +189,9 @@ async function applyRefChanges(
 }
 
 function isRefConflict(error: unknown): boolean {
-  return error instanceof GitCommandError && error.stderr.includes('cannot lock ref') && !/\bhook\b/.test(error.stderr);
+  return error instanceof GitCommandError && error.stderr.includes('cannot lock ref')
+    // A refusing hook may print a conflict of its own. Ref names cannot contain spaces.
+    && !/ aborted by .*hook$/m.test(error.stderr);
 }
 
 // Each command names the value it replaces, so Git refuses it if the ref moved.

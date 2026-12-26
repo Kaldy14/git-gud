@@ -31,7 +31,7 @@ import { loadCommitGraph, loadCommitGraphAvatarUrls, loadCommitGraphWorktrees } 
 import { generateCommitMessage } from './commitMessage';
 import { prepareInteractiveRebasePlan, rebaseOnto, runInteractiveRebase } from './git/commands/rebase';
 import { loadConflictFile, resolveConflictFile } from './git/conflicts';
-import { gitExecutor, GitOperationCancelledError } from './git/exec';
+import { gitExecutor } from './git/exec';
 import { analyzeBranchCleanup, cleanupBranches, refreshMaintenanceRefs } from './git/maintenance';
 import { analyzeArtifactCleanup, cleanupArtifacts } from './git/artifactMaintenance';
 import { RepositoryAutoFetch } from './git/autoFetch';
@@ -268,15 +268,17 @@ export function registerIpcHandlers(
           // Only the ref updates hold the common-directory lock and mute the watchers;
           // a download may take long and changes nothing the views show.
           await fetchRepositoryInBackground(tab, async (updateRefs) => {
-            await gitExecutor.transaction(tab.commonDir, () =>
-              repoWatchers.runDuringRefMutation(tab.commonDir, updateRefs));
-            // Sent per remote, so refs already moved still show if a later one is cancelled.
-            sendAutoFetchChange(tab.commonDir, {
-              happenedAt: new Date().toISOString(), invalidates: [...GIT_COMMANDS.fetch.invalidates]
+            await gitExecutor.transaction(tab.commonDir, async () => {
+              try {
+                await repoWatchers.runDuringRefMutation(tab.commonDir, updateRefs);
+              } finally {
+                // Sent per remote and even on failure: some refs may have moved while
+                // the watchers were muted.
+                sendAutoFetchChange(tab.commonDir, {
+                  happenedAt: new Date().toISOString(), invalidates: [...GIT_COMMANDS.fetch.invalidates]
+                });
+              }
             });
-            // The ref step itself cannot be cancelled, and a waiting user action must not
-            // sit through the download of the next remote.
-            if (operation.cancelRequested) throw new GitOperationCancelledError(operationId);
           });
           const fetchedAt = new Date().toISOString();
           recordRepositoryFetch(tab.commonDir, fetchedAt);

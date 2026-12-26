@@ -99,10 +99,11 @@ while ((my $read = sysread(STDIN, my $chunk, 8192)) > 0) {
     it('uses the shared object directory from a linked worktree and keeps concurrent fetches apart', async () => {
       const worktree = join(root, 'linked');
       git(clone, 'worktree', 'add', worktree);
-      const first = fetchRepositoryInBackground(tab(worktree));
+      const updateRefs = (task: () => Promise<void>) => gitExecutor.transaction(join(clone, '.git'), task);
+      const first = fetchRepositoryInBackground(tab(worktree), updateRefs);
       await waitForPartialPack();
       // Starts with a cleanup, which must not take the first fetch's files.
-      const second = fetchRepositoryInBackground(tab());
+      const second = fetchRepositoryInBackground(tab(), updateRefs);
       await vi.waitFor(async () => {
         expect((await readdir(objects)).filter((name) => name.startsWith('tmp_objdir-'))).toHaveLength(2);
       }, { timeout: 10_000, interval: 20 });
@@ -209,10 +210,11 @@ while ((my $read = sysread(STDIN, my $chunk, 8192)) > 0) {
   });
 
   it('does not let one impossible ref hold back the others', async () => {
-    git(remote, 'branch', 'blocked');
+    // Named like the hooks whose refusal must stand.
+    git(remote, 'branch', 'blocked-hook');
     git(remote, 'commit', '--allow-empty', '-m', 'Change');
     await fetchRepositoryInBackground(tab(), async (task) => {
-      git(clone, 'update-ref', 'refs/remotes/origin/blocked/child', 'HEAD');
+      git(clone, 'update-ref', 'refs/remotes/origin/blocked-hook/child', 'HEAD');
       await task();
     }).then(() => expect.unreachable(), (error: unknown) => expect(String(error)).toContain('blocked'));
     expect(fetchedHead()).toBe(remoteHead());
@@ -227,6 +229,31 @@ while ((my $read = sysread(STDIN, my $chunk, 8192)) > 0) {
         await task();
       }))).rejects.toThrow('cancelled');
     expect(git(clone, 'count-objects', '-v')).toBe(before);
+    expect(await temporaryFiles()).toEqual([]);
+  });
+
+  it.runIf(process.platform !== 'win32').each([
+    { outcome: 'succeeds', hookExitCode: 0 }, { outcome: 'is refused', hookExitCode: 1 }
+  ])('finishes a ref update that $outcome before a cancellation stops the round', async ({ hookExitCode }) => {
+    git(clone, 'remote', 'add', 'second', remote);
+    await commitPackSizedChange();
+    const before = fetchedHead();
+    await writeFile(join(clone, '.git', 'hooks', 'reference-transaction'),
+      `#!/bin/sh\n[ "$1" != prepared ] || ! grep -q origin/main || exit ${hookExitCode}\n`, { mode: 0o755 });
+    const update = vi.fn(async (task: () => Promise<void>) => {
+      // The first command only reads refs; right after it the objects start to move.
+      const stopListening = gitExecutor.onProgress((event) => {
+        if (event.type !== 'close') return;
+        stopListening();
+        setImmediate(() => gitExecutor.cancelOperation('cancelled-move'));
+      });
+      await task();
+    });
+    await expect(gitExecutor.withProgressContext('cancelled-move', () =>
+      fetchRepositoryInBackground(tab(), update))).rejects.toThrow('cancelled');
+    expect(update).toHaveBeenCalledOnce();
+    expect(fetchedHead()).toBe(hookExitCode === 0 ? remoteHead() : before);
+    expect(git(clone, 'for-each-ref', 'refs/remotes/second')).toBe('');
     expect(await temporaryFiles()).toEqual([]);
   });
 
